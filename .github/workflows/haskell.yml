@@ -75,7 +75,7 @@ jobs:
       - run: cabal v2-update
       - run: cabal v2-freeze $CONFIG
       - run: cat cabal.project.freeze
-      - uses: actions/cache@v3
+      - uses: actions/cache@v6
         with:
           path: |
             ${{ steps.setup-haskell-cabal.outputs.cabal-store }}
