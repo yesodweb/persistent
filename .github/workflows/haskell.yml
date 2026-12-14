@@ -42,8 +42,9 @@ jobs:
           --health-interval=10s
           --health-timeout=5s
           --health-retries=3
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
+      fail-fast: false
       matrix:
         cabal: ["3.12"]
         ghc:
