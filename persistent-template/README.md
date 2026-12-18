@@ -1,3 +1,7 @@
+# Begone!
+
+This package was absorbed into `persistent` with the 2.12.0.1 release.
+
 ## persistent-template
 
 Provides Template Haskell helpers for persistent. For more information, see
@@ -8,7 +12,7 @@ Provides Template Haskell helpers for persistent. For more information, see
 The TH.hs module contains code generators.
 persistent-template uses `EntityDef`s that it gets from the quasi-quoter.
 The quasi-quoter is in persistent Quasi.hs
-Similarly mant of the types come from the persistent library
+Similarly many of the types come from the persistent library
 
 ### Development tips
 

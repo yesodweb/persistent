@@ -1,20 +1,19 @@
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
-{-# LANGUAGE RecordWildCards, UndecidableInstances #-}
+{-# LANGUAGE RecordWildCards #-}
+{-# LANGUAGE TypeOperators #-}
+{-# LANGUAGE UndecidableInstances #-}
 
 module TreeTest where
 
 import Init
 
-import Database.Persist.TH (mkDeleteCascade)
-import Data.Proxy
-
-
 -- mpsGeneric = False is due to a bug or at least lack of a feature in
 -- mkKeyTypeDec TH.hs
 share
-    [ mkPersist persistSettings { mpsGeneric = False }
+    [ mkPersist persistSettings{mpsGeneric = False}
     , mkMigrate "treeMigrate"
-    , mkDeleteCascade persistSettings { mpsGeneric = False } ] [persistLowerCase|
+    ]
+    [persistLowerCase|
   Tree sql=trees
       name    Text
       parent  Text Maybe
@@ -22,12 +21,11 @@ share
       Foreign Tree fkparent parent
 |]
 
-
 cleanDB
     :: (PersistQuery backend, PersistEntityBackend Tree ~ backend, MonadIO m)
     => ReaderT backend m ()
 cleanDB = do
-  deleteWhere ([] :: [Filter Tree])
+    deleteWhere ([] :: [Filter Tree])
 
 specsWith :: (MonadIO m, MonadFail m) => RunDb SqlBackend m -> Spec
 specsWith runDb = describe "tree" $ do
@@ -42,29 +40,32 @@ specsWith runDb = describe "tree" $ do
         gp <- getJust kgp
         treeFkparent gp @== Nothing
     describe "entityDef" $ do
-        let EntityDef{..} = entityDef (Proxy :: Proxy Tree)
+        let
+            ed = entityDef (Proxy :: Proxy Tree)
         it "has the right haskell name" $ do
-            entityHaskell `shouldBe` HaskellName "Tree"
+            getEntityHaskellName ed `shouldBe` EntityNameHS "Tree"
         it "has the right DB name" $ do
-            entityDB `shouldBe` DBName "trees"
+            getEntityDBName ed `shouldBe` EntityNameDB "trees"
 
     describe "foreign ref" $ do
-        let [ForeignDef{..}] = entityForeigns (entityDef (Proxy :: Proxy Tree))
+        let
+            [ForeignDef{..}] = getEntityForeignDefs (entityDef (Proxy :: Proxy Tree))
         it "has the right haskell name" $ do
-            foreignRefTableHaskell `shouldBe`
-                HaskellName "Tree"
+            foreignRefTableHaskell
+                `shouldBe` EntityNameHS "Tree"
         it "has the right db name" $ do
-            foreignRefTableDBName `shouldBe`
-                DBName "trees"
+            foreignRefTableDBName
+                `shouldBe` EntityNameDB "trees"
         it "has the right constraint name" $ do
-            foreignConstraintNameHaskell `shouldBe`
-                HaskellName "fkparent"
+            foreignConstraintNameHaskell
+                `shouldBe` ConstraintNameHS "fkparent"
         it "has the right DB constraint name" $ do
-            foreignConstraintNameDBName `shouldBe`
-                DBName "treesfkparent"
+            foreignConstraintNameDBName
+                `shouldBe` ConstraintNameDB "treefkparent"
         it "has the right fields" $ do
-            foreignFields `shouldBe`
-                [ ( (HaskellName "parent", DBName "parent")
-                  , (HaskellName "name", DBName "name")
-                  )
-                ]
+            foreignFields
+                `shouldBe` [
+                               ( (FieldNameHS "parent", FieldNameDB "parent")
+                               , (FieldNameHS "name", FieldNameDB "name")
+                               )
+                           ]

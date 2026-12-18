@@ -1,6 +1,10 @@
 {-# LANGUAGE ConstraintKinds #-}
+{-# LANGUAGE ExplicitForAll #-}
+{-# LANGUAGE TypeOperators #-}
+
 module Database.Persist.Class.PersistStore
     ( HasPersistBackend (..)
+    , withBaseBackend
     , IsPersistBackend (..)
     , PersistRecordBackend
     , liftPersist
@@ -14,19 +18,21 @@ module Database.Persist.Class.PersistStore
     , belongsToJust
     , insertEntity
     , insertRecord
-    , ToBackendKey(..)
-    , BackendCompatible(..)
+    , ToBackendKey (..)
+    , BackendCompatible (..)
+    , withCompatibleBackend
     ) where
 
 import Control.Exception (throwIO)
 import Control.Monad.IO.Class (MonadIO, liftIO)
 import Control.Monad.Reader (MonadReader (ask), runReaderT)
-import Control.Monad.Trans.Reader (ReaderT)
+import Control.Monad.Trans.Reader (ReaderT, withReaderT)
 import qualified Data.Aeson as A
 import Data.Map (Map)
 import qualified Data.Map as Map
 import qualified Data.Maybe as Maybe
 import qualified Data.Text as T
+import GHC.Stack
 
 import Database.Persist.Class.PersistEntity
 import Database.Persist.Class.PersistField
@@ -42,6 +48,17 @@ import Database.Persist.Types
 class HasPersistBackend backend where
     type BaseBackend backend
     persistBackend :: backend -> BaseBackend backend
+
+-- | Run a query against a larger backend by plucking out @BaseBackend backend@
+--
+-- This is a helper for reusing existing queries when expanding the backend type.
+--
+-- @since 2.12.0
+withBaseBackend
+    :: (HasPersistBackend backend)
+    => ReaderT (BaseBackend backend) m a -> ReaderT backend m a
+withBaseBackend = withReaderT persistBackend
+
 -- | Class which witnesses that @backend@ is essentially the same as @BaseBackend backend@.
 -- That is, they're isomorphic and @backend@ is just some wrapper over @BaseBackend backend@.
 class (HasPersistBackend backend) => IsPersistBackend backend where
@@ -49,6 +66,10 @@ class (HasPersistBackend backend) => IsPersistBackend backend where
     -- It should be used carefully and only when actually constructing a @backend@. Careless use allows us
     -- to accidentally run a write query against a read-only database.
     mkPersistBackend :: BaseBackend backend -> backend
+
+-- NB: there is a deliberate *lack* of an equivalent to 'withBaseBackend' for
+-- 'IsPersistentBackend'. We don't want it to be easy for the user to construct
+-- a backend when they're not meant to.
 
 -- | This class witnesses that two backend are compatible, and that you can
 -- convert from the @sub@ backend into the @sup@ backend. This is similar
@@ -61,7 +82,7 @@ class (HasPersistBackend backend) => IsPersistBackend backend where
 -- @
 -- foo ::
 --   ( 'PersistEntity' record
---   , 'PeristEntityBackend' record ~ 'BaseBackend' backend
+--   , 'PersistEntityBackend' record ~ 'BaseBackend' backend
 --   , 'IsSqlBackend' backend
 --   )
 -- @
@@ -87,15 +108,27 @@ class (HasPersistBackend backend) => IsPersistBackend backend where
 --
 -- -- after:
 -- asdf' :: 'BackendCompatible' SqlBackend backend => ReaderT backend m ()
--- asdf' = withReaderT 'projectBackend' asdf
+-- asdf' = 'withCompatibleBackend' asdf
 -- @
 --
 -- @since 2.7.1
 class BackendCompatible sup sub where
     projectBackend :: sub -> sup
 
+-- | Run a query against a compatible backend, by projecting the backend
+--
+-- This is a helper for using queries which run against a specific backend type
+-- that your backend is compatible with.
+--
+-- @since 2.12.0
+withCompatibleBackend
+    :: (BackendCompatible sup sub)
+    => ReaderT sup m a -> ReaderT sub m a
+withCompatibleBackend = withReaderT projectBackend
+
 -- | A convenient alias for common type signatures
-type PersistRecordBackend record backend = (PersistEntity record, PersistEntityBackend record ~ BaseBackend backend)
+type PersistRecordBackend record backend =
+    (PersistEntity record, PersistEntityBackend record ~ BaseBackend backend)
 
 liftPersist
     :: (MonadIO m, MonadReader backend m)
@@ -113,22 +146,31 @@ liftPersist f = do
 --
 -- A 'Key' that instead uses a custom type will not be an instance of
 -- 'ToBackendKey'.
-class ( PersistEntity record
-      , PersistEntityBackend record ~ backend
-      , PersistCore backend
-      ) => ToBackendKey backend record where
-    toBackendKey   :: Key record -> BackendKey backend
+class
+    ( PersistEntity record
+    , PersistEntityBackend record ~ backend
+    , PersistCore backend
+    ) =>
+    ToBackendKey backend record
+    where
+    toBackendKey :: Key record -> BackendKey backend
     fromBackendKey :: BackendKey backend -> Key record
 
 class PersistCore backend where
     data BackendKey backend
 
 class
-  ( Show (BackendKey backend), Read (BackendKey backend)
-  , Eq (BackendKey backend), Ord (BackendKey backend)
-  , PersistCore backend
-  , PersistField (BackendKey backend), A.ToJSON (BackendKey backend), A.FromJSON (BackendKey backend)
-  ) => PersistStoreRead backend where
+    ( Show (BackendKey backend)
+    , Read (BackendKey backend)
+    , Eq (BackendKey backend)
+    , Ord (BackendKey backend)
+    , PersistCore backend
+    , PersistField (BackendKey backend)
+    , A.ToJSON (BackendKey backend)
+    , A.FromJSON (BackendKey backend)
+    ) =>
+    PersistStoreRead backend
+    where
     -- | Get a record by identifier, if available.
     --
     -- === __Example usage__
@@ -147,7 +189,9 @@ class
     -- > +------+-----+
     -- > | SPJ  |  40 |
     -- > +------+-----+
-    get :: (MonadIO m, PersistRecordBackend record backend)
+    get
+        :: forall record m
+         . (MonadIO m, PersistRecordBackend record backend)
         => Key record -> ReaderT backend m (Maybe record)
 
     -- | Get many records by their respective identifiers, if available.
@@ -173,22 +217,30 @@ class
     -- > |  2 | Simon |  41 |
     -- > +----+-------+-----+
     getMany
-        :: (MonadIO m, PersistRecordBackend record backend)
+        :: forall record m
+         . (MonadIO m, PersistRecordBackend record backend)
         => [Key record] -> ReaderT backend m (Map (Key record) record)
     getMany [] = return Map.empty
     getMany ks = do
         vs <- mapM get ks
-        let kvs   = zip ks vs
-        let kvs'  = (fmap Maybe.fromJust) `fmap` filter (\(_,v) -> Maybe.isJust v) kvs
+        let
+            kvs = zip ks vs
+        let
+            kvs' = (fmap Maybe.fromJust) `fmap` filter (\(_, v) -> Maybe.isJust v) kvs
         return $ Map.fromList kvs'
 
 class
-  ( Show (BackendKey backend), Read (BackendKey backend)
-  , Eq (BackendKey backend), Ord (BackendKey backend)
-  , PersistStoreRead backend
-  , PersistField (BackendKey backend), A.ToJSON (BackendKey backend), A.FromJSON (BackendKey backend)
-  ) => PersistStoreWrite backend where
-
+    ( Show (BackendKey backend)
+    , Read (BackendKey backend)
+    , Eq (BackendKey backend)
+    , Ord (BackendKey backend)
+    , PersistStoreRead backend
+    , PersistField (BackendKey backend)
+    , A.ToJSON (BackendKey backend)
+    , A.FromJSON (BackendKey backend)
+    ) =>
+    PersistStoreWrite backend
+    where
     -- | Create a new record in the database, returning an automatically created
     -- key (in SQL an auto-increment id).
     --
@@ -212,8 +264,10 @@ class
     -- > +-----+------+-----+
     -- > |3    |John  |30   |
     -- > +-----+------+-----+
-    insert :: (MonadIO m, PersistRecordBackend record backend)
-           => record -> ReaderT backend m (Key record)
+    insert
+        :: forall record m
+         . (MonadIO m, PersistRecordBackend record backend, SafeToInsert record)
+        => record -> ReaderT backend m (Key record)
 
     -- | Same as 'insert', but doesn't return a @Key@.
     --
@@ -235,8 +289,10 @@ class
     -- > +-----+------+-----+
     -- > |3    |John  |30   |
     -- > +-----+------+-----+
-    insert_ :: (MonadIO m, PersistRecordBackend record backend)
-            => record -> ReaderT backend m ()
+    insert_
+        :: forall record m
+         . (MonadIO m, PersistRecordBackend record backend, SafeToInsert record)
+        => record -> ReaderT backend m ()
     insert_ record = insert record >> return ()
 
     -- | Create multiple records in the database and return their 'Key's.
@@ -273,8 +329,10 @@ class
     -- > +-----+------+-----+
     -- > |5    |Jane  |20   |
     -- > +-----+------+-----+
-    insertMany :: (MonadIO m, PersistRecordBackend record backend)
-               => [record] -> ReaderT backend m [Key record]
+    insertMany
+        :: forall record m
+         . (MonadIO m, PersistRecordBackend record backend, SafeToInsert record)
+        => [record] -> ReaderT backend m [Key record]
     insertMany = mapM insert
 
     -- | Same as 'insertMany', but doesn't return any 'Key's.
@@ -304,8 +362,10 @@ class
     -- > +-----+------+-----+
     -- > |5    |Jane  |20   |
     -- > +-----+------+-----+
-    insertMany_ :: (MonadIO m, PersistRecordBackend record backend)
-                => [record] -> ReaderT backend m ()
+    insertMany_
+        :: forall record m
+         . (MonadIO m, PersistRecordBackend record backend, SafeToInsert record)
+        => [record] -> ReaderT backend m ()
     insertMany_ x = insertMany x >> return ()
 
     -- | Same as 'insertMany_', but takes an 'Entity' instead of just a record.
@@ -336,8 +396,10 @@ class
     -- > +-----+------+-----+
     -- > |4    |Eva   |38   |
     -- > +-----+------+-----+
-    insertEntityMany :: (MonadIO m, PersistRecordBackend record backend)
-                     => [Entity record] -> ReaderT backend m ()
+    insertEntityMany
+        :: forall record m
+         . (MonadIO m, PersistRecordBackend record backend)
+        => [Entity record] -> ReaderT backend m ()
     insertEntityMany = mapM_ (\(Entity k record) -> insertKey k record)
 
     -- | Create a new record in the database using the given key.
@@ -361,8 +423,10 @@ class
     -- > +-----+------+-----+
     -- > |3    |Alice |20   |
     -- > +-----+------+-----+
-    insertKey :: (MonadIO m, PersistRecordBackend record backend)
-              => Key record -> record -> ReaderT backend m ()
+    insertKey
+        :: forall record m
+         . (MonadIO m, PersistRecordBackend record backend)
+        => Key record -> record -> ReaderT backend m ()
 
     -- | Put the record in the database with the given key.
     -- Unlike 'replace', if a record with the given key does not
@@ -424,8 +488,10 @@ class
     -- > +-----+------+-----+
     -- > |3    |X     |999  |
     -- > +-----+------+-----+
-    repsert :: (MonadIO m, PersistRecordBackend record backend)
-            => Key record -> record -> ReaderT backend m ()
+    repsert
+        :: forall record m
+         . (MonadIO m, PersistRecordBackend record backend)
+        => Key record -> record -> ReaderT backend m ()
 
     -- | Put many entities into the database.
     --
@@ -455,7 +521,8 @@ class
     -- > |999  |Mr. X           |999      |
     -- > +-----+----------------+---------+
     repsertMany
-        :: (MonadIO m, PersistRecordBackend record backend)
+        :: forall record m
+         . (MonadIO m, PersistRecordBackend record backend)
         => [(Key record, record)] -> ReaderT backend m ()
     repsertMany = mapM_ (uncurry repsert)
 
@@ -480,8 +547,10 @@ class
     -- > +-----+------+-----+
     -- > |2    |Simon |41   |
     -- > +-----+------+-----+
-    replace :: (MonadIO m, PersistRecordBackend record backend)
-            => Key record -> record -> ReaderT backend m ()
+    replace
+        :: forall record m
+         . (MonadIO m, PersistRecordBackend record backend)
+        => Key record -> record -> ReaderT backend m ()
 
     -- | Delete a specific record by identifier. Does nothing if record does
     -- not exist.
@@ -500,8 +569,10 @@ class
     -- > +-----+------+-----+
     -- > |2    |Simon |41   |
     -- > +-----+------+-----+
-    delete :: (MonadIO m, PersistRecordBackend record backend)
-           => Key record -> ReaderT backend m ()
+    delete
+        :: forall record m
+         . (MonadIO m, PersistRecordBackend record backend)
+        => Key record -> ReaderT backend m ()
 
     -- | Update individual fields on a specific record.
     --
@@ -523,8 +594,10 @@ class
     -- > +-----+------+-----+
     -- > |2    |Simon |41   |
     -- > +-----+------+-----+
-    update :: (MonadIO m, PersistRecordBackend record backend)
-           => Key record -> [Update record] -> ReaderT backend m ()
+    update
+        :: forall record m
+         . (MonadIO m, PersistRecordBackend record backend)
+        => Key record -> [Update record] -> ReaderT backend m ()
 
     -- | Update individual fields on a specific record, and retrieve the
     -- updated value from the database.
@@ -550,12 +623,13 @@ class
     -- > +-----+------+-----+
     -- > |2    |Simon |41   |
     -- > +-----+------+-----+
-    updateGet :: (MonadIO m, PersistRecordBackend record backend)
-              => Key record -> [Update record] -> ReaderT backend m record
+    updateGet
+        :: forall record m
+         . (MonadIO m, PersistRecordBackend record backend)
+        => Key record -> [Update record] -> ReaderT backend m record
     updateGet key ups = do
         update key ups
         get key >>= maybe (liftIO $ throwIO $ KeyNotFound $ show key) return
-
 
 -- | Same as 'get', but for a non-null (not Maybe) foreign key.
 -- Unsafe unless your database is enforcing that the foreign key is valid.
@@ -583,13 +657,18 @@ class
 -- mrx <- getJustUnknown
 --
 -- This just throws an error.
-getJust :: ( PersistStoreRead backend
-           , PersistRecordBackend record backend
-           , MonadIO m
-           ) => Key record -> ReaderT backend m record
-getJust key = get key >>= maybe
-  (liftIO $ throwIO $ PersistForeignConstraintUnmet $ T.pack $ show key)
-  return
+getJust
+    :: forall record backend m
+     . ( PersistStoreRead backend
+       , PersistRecordBackend record backend
+       , MonadIO m
+       )
+    => Key record -> ReaderT backend m record
+getJust key =
+    get key
+        >>= maybe
+            (liftIO $ throwIO $ PersistForeignConstraintUnmet $ T.pack $ show key)
+            return
 
 -- | Same as 'getJust', but returns an 'Entity' instead of just the record.
 --
@@ -612,40 +691,45 @@ getJust key = get key >>= maybe
 -- > |  1 | SPJ  |  40 |
 -- > +----+------+-----+
 getJustEntity
-  :: (PersistEntityBackend record ~ BaseBackend backend
-     ,MonadIO m
-     ,PersistEntity record
-     ,PersistStoreRead backend)
-  => Key record -> ReaderT backend m (Entity record)
+    :: forall record backend m
+     . ( PersistEntityBackend record ~ BaseBackend backend
+       , MonadIO m
+       , PersistEntity record
+       , PersistStoreRead backend
+       )
+    => Key record -> ReaderT backend m (Entity record)
 getJustEntity key = do
-  record <- getJust key
-  return $
-    Entity
-    { entityKey = key
-    , entityVal = record
-    }
+    record <- getJust key
+    return $
+        Entity
+            { entityKey = key
+            , entityVal = record
+            }
 
 -- | Curry this to make a convenience function that loads an associated model.
 --
 -- > foreign = belongsTo foreignId
-belongsTo ::
-  ( PersistStoreRead backend
-  , PersistEntity ent1
-  , PersistRecordBackend ent2 backend
-  , MonadIO m
-  ) => (ent1 -> Maybe (Key ent2)) -> ent1 -> ReaderT backend m (Maybe ent2)
+belongsTo
+    :: forall ent1 ent2 backend m
+     . ( PersistStoreRead backend
+       , PersistEntity ent1
+       , PersistRecordBackend ent2 backend
+       , MonadIO m
+       )
+    => (ent1 -> Maybe (Key ent2)) -> ent1 -> ReaderT backend m (Maybe ent2)
 belongsTo foreignKeyField model = case foreignKeyField model of
     Nothing -> return Nothing
     Just f -> get f
 
 -- | Same as 'belongsTo', but uses @getJust@ and therefore is similarly unsafe.
-belongsToJust ::
-  ( PersistStoreRead backend
-  , PersistEntity ent1
-  , PersistRecordBackend ent2 backend
-  , MonadIO m
-  )
-  => (ent1 -> Key ent2) -> ent1 -> ReaderT backend m ent2
+belongsToJust
+    :: forall ent1 ent2 backend m
+     . ( PersistStoreRead backend
+       , PersistEntity ent1
+       , PersistRecordBackend ent2 backend
+       , MonadIO m
+       )
+    => (ent1 -> Key ent2) -> ent1 -> ReaderT backend m ent2
 belongsToJust getForeignKey model = getJust $ getForeignKey model
 
 -- | Like @insert@, but returns the complete @Entity@.
@@ -670,14 +754,21 @@ belongsToJust getForeignKey model = getJust $ getForeignKey model
 -- > +----+---------+-----+
 -- > |  3 | Haskell |  81 |
 -- > +----+---------+-----+
-insertEntity ::
-    ( PersistStoreWrite backend
-    , PersistRecordBackend e backend
-    , MonadIO m
-    ) => e -> ReaderT backend m (Entity e)
+insertEntity
+    :: forall e backend m
+     . ( PersistStoreWrite backend
+       , PersistRecordBackend e backend
+       , SafeToInsert e
+       , MonadIO m
+       , HasCallStack
+       )
+    => e -> ReaderT backend m (Entity e)
 insertEntity e = do
     eid <- insert e
-    return $ Entity eid e
+    Maybe.fromMaybe (error errorMessage) <$> getEntity eid
+  where
+    errorMessage =
+        "persistent: failed to get record from database despite receiving key from the database"
 
 -- | Like @get@, but returns the complete @Entity@.
 --
@@ -697,11 +788,13 @@ insertEntity e = do
 -- > +----+------+-----+
 -- > |  1 | SPJ  |  40 |
 -- > +----+------+-----+
-getEntity ::
-    ( PersistStoreRead backend
-    , PersistRecordBackend e backend
-    , MonadIO m
-    ) => Key e -> ReaderT backend m (Maybe (Entity e))
+getEntity
+    :: forall e backend m
+     . ( PersistStoreRead backend
+       , PersistRecordBackend e backend
+       , MonadIO m
+       )
+    => Key e -> ReaderT backend m (Maybe (Entity e))
 getEntity key = do
     maybeModel <- get key
     return $ fmap (key `Entity`) maybeModel
@@ -731,11 +824,19 @@ getEntity key = do
 -- > |3    |Dave  |50   |
 -- > +-----+------+-----+
 insertRecord
-  :: (PersistEntityBackend record ~ BaseBackend backend
-     ,PersistEntity record
-     ,MonadIO m
-     ,PersistStoreWrite backend)
-  => record -> ReaderT backend m record
+    :: forall record backend m
+     . ( PersistEntityBackend record ~ BaseBackend backend
+       , PersistEntity record
+       , MonadIO m
+       , PersistStoreWrite backend
+       , SafeToInsert record
+       , HasCallStack
+       )
+    => record -> ReaderT backend m record
 insertRecord record = do
-  insert_ record
-  return $ record
+    k <- insert record
+    let
+        errorMessage =
+            "persistent: failed to retrieve a record despite receiving a key from the database"
+    mentity <- get k
+    return $ Maybe.fromMaybe (error errorMessage) mentity

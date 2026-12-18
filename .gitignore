@@ -28,6 +28,14 @@ cabal.sandbox.config
 dist-newstyle/
 .ghc.environment.*
 
+# for direnv
+.envrc
+
+# nix relation
+.direnv/
+.env.local
+result/
+
 ## Docker image ignores
 /.cabal/
 /.stackage/
@@ -51,3 +59,4 @@ persistent-test/db/
 .hspec-failures
 
 stack.yaml.lock
+*.yaml.lock

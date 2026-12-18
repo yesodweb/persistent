@@ -1,7 +1,7 @@
-resolver: lts-14.1
+resolver: nightly-2024-05-03 # GHC 9.4.5
+
 packages:
   - ./persistent
-  - ./persistent-template
   - ./persistent-sqlite
   - ./persistent-test
   - ./persistent-mongoDB
@@ -11,4 +11,8 @@ packages:
   - ./persistent-qq
 
 extra-deps:
-  - th-lift-instances-0.1.14
+  # - attoparsec-aeson-2.1.0.0
+  - postgresql-libpq-0.11.0.0
+  - postgresql-libpq-configure-0.11
+  - postgresql-simple-0.7.0.0
+  - hashable-1.4.3.0
