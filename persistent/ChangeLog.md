@@ -1,7 +1,8 @@
 # Changelog for persistent
 
-## Unreleased
-
+# 2.18.1.1 (unreleased)
+* [#1637](https://github.com/yesodweb/persistent/pull/1637)
+  * Fixes interruptible logging on connection closing inside `createSqlPoolWithConfig` since `resource-pool-0.5.x`.
 * [#1541](https://github.com/yesodweb/persistent/pull/1541)
     * `toPersistValueJSON` now uses `ToJSON`’s `toEncoding` instead of
       `toJSON`. This provides a performance benefit because Aeson no
