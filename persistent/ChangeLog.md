@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* [#1429](https://github.com/yesodweb/persistent/pull/1429)
+    * Fix the Template Haskell test for an explicit `Id Int` field on 32-bit
+      platforms, where the expected SQL type is `SqlInt32`.
+
 * [#1541](https://github.com/yesodweb/persistent/pull/1541)
     * `toPersistValueJSON` now uses `ToJSON`’s `toEncoding` instead of
       `toJSON`. This provides a performance benefit because Aeson no
