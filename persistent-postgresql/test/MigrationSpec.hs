@@ -199,15 +199,71 @@ cleanDB = do
 
 spec :: Spec
 spec = describe "MigrationSpec" $ do
+    it "keeps foreign keys for both names of a table in the current schema" $ runConnAssert $ do
+        rawExecute "SET LOCAL search_path TO foo" []
+        rawExecute
+            "CREATE TABLE batch_self (id INT PRIMARY KEY, parent INT REFERENCES batch_self)"
+            []
+        getter <- getStmtGetter
+        let
+            plain = QualifiedEntityName Nothing (EntityNameDB "batch_self")
+            named = plain{qualifiedSchema = Just $ SchemaNameDB "foo"}
+        Right (SchemaState state) <- liftIO $ collectSchemaState getter [plain, named]
+        forM_ [plain, named] $ \name -> do
+            let
+                targets = do
+                    EntityExists entity <- Map.lookup name state
+                    (_, refs) <- Map.lookup (FieldNameDB "parent") (essColumns entity)
+                    pure $ map columnReferenceTarget $ Set.toList refs
+            targets `shouldBe` Just [named]
+
+    it "distinguishes same-named tables and their constraints in a single batch" $ runConnAssert $ do
+        rawExecute "CREATE TABLE batch_test (key_a INT PRIMARY KEY)" []
+        rawExecute
+            "CREATE TABLE foo.batch_test (key_b INT UNIQUE REFERENCES batch_test)"
+            []
+        rawExecute "CREATE TABLE foo.batch_only (key_c INT)" []
+        getter <- getStmtGetter
+        let
+            table schema name = QualifiedEntityName schema $ EntityNameDB name
+            foo = Just $ SchemaNameDB "foo"
+            plain = table Nothing "batch_test"
+            named = table foo "batch_test"
+            missing = table Nothing "batch_only"
+        Right (SchemaState state) <-
+            liftIO $ collectSchemaState getter [plain, named, missing]
+        Map.lookup missing state `shouldBe` Just EntityDoesNotExist
+        let
+            existing name = case Map.lookup name state of
+                Just (EntityExists entity) -> Just entity
+                _ -> Nothing
+        fmap (Map.keys . essColumns) (existing plain)
+            `shouldBe` Just [FieldNameDB "key_a"]
+        fmap (Map.keys . essColumns) (existing named)
+            `shouldBe` Just [FieldNameDB "key_b"]
+        fmap (Map.elems . essUniqueConstraints) (existing named)
+            `shouldBe` Just [[FieldNameDB "key_b"]]
+        let
+            targets = do
+                entity <- existing named
+                (_, refs) <- Map.lookup (FieldNameDB "key_b") (essColumns entity)
+                pure $ map columnReferenceTarget $ Set.toList refs
+        [Single schema] <- rawSql "SELECT current_schema()::text" []
+        targets `shouldBe` Just [table (Just $ SchemaNameDB schema) "batch_test"]
+
     it "gathers schema state" $ runConnAssert $ do
         migrateManually
 
         getter <- getStmtGetter
+        [Single schema] <- rawSql "SELECT current_schema()::text" []
+        let
+            currentSchema = Just $ SchemaNameDB schema
+            unqualified = QualifiedEntityName Nothing . EntityNameDB
         actual <-
             liftIO $
                 collectSchemaState getter $
                     map
-                        EntityNameDB
+                        unqualified
                         [ "users"
                         , "admin_users"
                         , "user_friendships"
@@ -223,10 +279,11 @@ spec = describe "MigrationSpec" $ do
                 SchemaState
                     ( Map.fromList
                         [
-                            ( EntityNameDB{unEntityNameDB = "admin_users"}
+                            ( unqualified "admin_users"
                             , EntityExists
                                 ( ExistingEntitySchemaState
-                                    { essColumns =
+                                    { essCurrentSchema = currentSchema
+                                    , essColumns =
                                         Map.fromList
                                             [
                                                 ( FieldNameDB{unFieldNameDB = "promoted_by_user_id"}
@@ -244,6 +301,7 @@ spec = describe "MigrationSpec" $ do
                                                     , Set.fromList
                                                         [ ColumnReference
                                                             { crTableName = EntityNameDB{unEntityNameDB = "users"}
+                                                            , crSchemaName = currentSchema
                                                             , crConstraintName =
                                                                 ConstraintNameDB{unConstraintNameDB = "admin_users_promoted_by_user_id_fkey"}
                                                             , crFieldCascade =
@@ -268,6 +326,7 @@ spec = describe "MigrationSpec" $ do
                                                     , Set.fromList
                                                         [ ColumnReference
                                                             { crTableName = EntityNameDB{unEntityNameDB = "users"}
+                                                            , crSchemaName = currentSchema
                                                             , crConstraintName =
                                                                 ConstraintNameDB{unConstraintNameDB = "admin_users_user_id_fkey"}
                                                             , crFieldCascade =
@@ -287,12 +346,13 @@ spec = describe "MigrationSpec" $ do
                                     }
                                 )
                             )
-                        , (EntityNameDB{unEntityNameDB = "nonexistent"}, EntityDoesNotExist)
+                        , (unqualified "nonexistent", EntityDoesNotExist)
                         ,
-                            ( EntityNameDB{unEntityNameDB = "passwords"}
+                            ( unqualified "passwords"
                             , EntityExists
                                 ( ExistingEntitySchemaState
-                                    { essColumns =
+                                    { essCurrentSchema = currentSchema
+                                    , essColumns =
                                         Map.fromList
                                             [
                                                 ( FieldNameDB{unFieldNameDB = "id"}
@@ -342,6 +402,7 @@ spec = describe "MigrationSpec" $ do
                                                     , Set.fromList
                                                         [ ColumnReference
                                                             { crTableName = EntityNameDB{unEntityNameDB = "users"}
+                                                            , crSchemaName = currentSchema
                                                             , crConstraintName =
                                                                 ConstraintNameDB{unConstraintNameDB = "passwords_user_id_fkey"}
                                                             , crFieldCascade =
@@ -362,10 +423,11 @@ spec = describe "MigrationSpec" $ do
                                 )
                             )
                         ,
-                            ( EntityNameDB{unEntityNameDB = "passwords_2"}
+                            ( unqualified "passwords_2"
                             , EntityExists
                                 ( ExistingEntitySchemaState
-                                    { essColumns =
+                                    { essCurrentSchema = currentSchema
+                                    , essColumns =
                                         Map.fromList
                                             [
                                                 ( FieldNameDB{unFieldNameDB = "id"}
@@ -415,6 +477,7 @@ spec = describe "MigrationSpec" $ do
                                                     , Set.fromList
                                                         [ ColumnReference
                                                             { crTableName = EntityNameDB{unEntityNameDB = "users"}
+                                                            , crSchemaName = currentSchema
                                                             , crConstraintName =
                                                                 ConstraintNameDB{unConstraintNameDB = "duplicate_passwords_2_user_id_fkey"}
                                                             , crFieldCascade =
@@ -422,6 +485,7 @@ spec = describe "MigrationSpec" $ do
                                                             }
                                                         , ColumnReference
                                                             { crTableName = EntityNameDB{unEntityNameDB = "users"}
+                                                            , crSchemaName = currentSchema
                                                             , crConstraintName =
                                                                 ConstraintNameDB{unConstraintNameDB = "passwords_2_user_id_fkey"}
                                                             , crFieldCascade =
@@ -442,10 +506,11 @@ spec = describe "MigrationSpec" $ do
                                 )
                             )
                         ,
-                            ( EntityNameDB{unEntityNameDB = "user_friendships"}
+                            ( unqualified "user_friendships"
                             , EntityExists
                                 ( ExistingEntitySchemaState
-                                    { essColumns =
+                                    { essCurrentSchema = currentSchema
+                                    , essColumns =
                                         Map.fromList
                                             [
                                                 ( FieldNameDB{unFieldNameDB = "id"}
@@ -479,6 +544,7 @@ spec = describe "MigrationSpec" $ do
                                                     , Set.fromList
                                                         [ ColumnReference
                                                             { crTableName = EntityNameDB{unEntityNameDB = "users"}
+                                                            , crSchemaName = currentSchema
                                                             , crConstraintName =
                                                                 ConstraintNameDB{unConstraintNameDB = "user_friendships_user1_id_fkey"}
                                                             , crFieldCascade =
@@ -503,6 +569,7 @@ spec = describe "MigrationSpec" $ do
                                                     , Set.fromList
                                                         [ ColumnReference
                                                             { crTableName = EntityNameDB{unEntityNameDB = "users"}
+                                                            , crSchemaName = currentSchema
                                                             , crConstraintName =
                                                                 ConstraintNameDB{unConstraintNameDB = "user_friendships_user2_id_fkey"}
                                                             , crFieldCascade =
@@ -517,10 +584,11 @@ spec = describe "MigrationSpec" $ do
                                 )
                             )
                         ,
-                            ( EntityNameDB{unEntityNameDB = "users"}
+                            ( unqualified "users"
                             , EntityExists
                                 ( ExistingEntitySchemaState
-                                    { essColumns =
+                                    { essCurrentSchema = currentSchema
+                                    , essColumns =
                                         Map.fromList
                                             [
                                                 ( FieldNameDB{unFieldNameDB = "id"}

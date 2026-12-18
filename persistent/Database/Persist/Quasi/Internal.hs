@@ -521,14 +521,14 @@ mkUnboundEntityDef ps parsedEntDef =
             EntityDef
                 { entityHaskell = entNameHS
                 , entityDB = entNameDB
+                , entitySchema = SchemaNameDB <$> getAttribute "schema=" attrs
                 , -- idField is the user-specified Id
                   -- otherwise useAutoIdField
                   -- but, adjust it if the user specified a Primary
                   entityId =
                     EntityIdField $
                         maybe autoIdField (unboundIdDefToFieldDef (defaultIdName ps) entNameHS) idField
-                , entityAttrs =
-                    attributeContent <$> parsedEntityDefEntityAttributes parsedEntDef
+                , entityAttrs = attrs
                 , entityFields = []
                 , entityUniques = entityConstraintDefsUniquesList entityConstraintDefs
                 , entityForeigns = []
@@ -546,6 +546,7 @@ mkUnboundEntityDef ps parsedEntDef =
     (entNameHS, entNameDB) =
         entityNamesFromParsedDef ps parsedEntDef
 
+    attrs = attributeContent <$> parsedEntityDefEntityAttributes parsedEntDef
     fields = parsedEntityDefFields parsedEntDef
     directives = parsedEntityDefDirectives parsedEntDef
 
@@ -735,7 +736,10 @@ parseGenerated = foldl' (\acc x -> acc <|> T.stripPrefix "generated=" x) Nothing
 
 getDbName :: PersistSettings -> Text -> [Text] -> Text
 getDbName ps n =
-    fromMaybe (psToDBName ps n) . listToMaybe . mapMaybe (T.stripPrefix "sql=")
+    fromMaybe (psToDBName ps n) . getAttribute "sql="
+
+getAttribute :: Text -> [Attr] -> Maybe Text
+getAttribute prefix = foldr (\attr rest -> T.stripPrefix prefix attr <|> rest) Nothing
 
 getDbName' :: PersistSettings -> Text -> [FieldAttr] -> FieldNameDB
 getDbName' ps n =
@@ -1168,6 +1172,7 @@ takeForeign ps entityName = takeRefTable
                                 EntityNameHS refTableName
                             , foreignRefTableDBName =
                                 EntityNameDB $ psToDBName ps refTableName
+                            , foreignRefSchemaDBName = Nothing
                             , foreignConstraintNameHaskell =
                                 constraintName
                             , foreignConstraintNameDBName =

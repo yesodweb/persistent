@@ -38,6 +38,7 @@ runConn f = do
 db :: SqlPersistT (LoggingT (ResourceT IO)) a -> IO a
 db actions = do
     runResourceT $ runConn $ do
+        attachDatabaseFile ":memory:" (SchemaNameDB "animals")
         _ <- runMigrationSilent testMigrate
         actions <* transactionUndo
 
@@ -129,6 +130,16 @@ spec = describe "persistent-qq" $ do
             runQuery :: (MonadIO m) => SqlPersistT m [Entity (ReverseFieldOrder Person)]
         liftIO $ ret1 @?= [Entity p1k p1]
         liftIO $ ret2 @?= [Entity (RFOKey $ unPersonKey p1k) (RFO p1)]
+
+    it "qualifies both the table and the entity columns in an attached database" $ db $ do
+        personKey <- insert $ AnimalPerson "Zacarias"
+        let
+            pet = PetAnimal personKey "Fluffy"
+        petKey <- insert pet
+        quoted <- [sqlQQ| SELECT ?? FROM ^{PetAnimal} |]
+        literal <- [sqlQQ| SELECT ?? FROM animals.PetAnimal |]
+        liftIO $ quoted @?= [Entity petKey pet]
+        liftIO $ literal @?= [Entity petKey pet]
 
     it "sqlQQ/OUTER JOIN" $ db $ do
         let

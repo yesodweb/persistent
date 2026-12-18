@@ -1,84 +1,38 @@
--- Get all foreign key references among the given set of table names in the
--- current namespace/schema. This query is used by the migrator to check whether
--- foreign key definitions are up to date.
---
--- This query takes one parameter: an array of table names.
-with
-    foreign_constraints as (
-        select
-            c.*
-        from
-            pg_constraint AS c
-        inner join pg_class src_table
-            on src_table.oid = c.conrelid
-        inner join pg_namespace ns
-            on ns.oid = c.connamespace
-        where
-            -- f = foreign key constraint
-            c.contype = 'f'
-            and src_table.relname = ANY (?)
-            and ns.nspname = current_schema()
-    ),
-    foreign_constraint_with_source_columns as (
-        select
-            c.oid,
-            array_agg(
-                a.attname::text
-                ORDER BY
-                    k.n ASC
-            ) as column_names
-        from
-            foreign_constraints AS c
-            -- conkey is a list of the column indices on the source
-            -- table
-            CROSS JOIN LATERAL unnest(c.conkey) WITH ORDINALITY AS k (attnum, n)
-            INNER JOIN pg_attribute AS a
-                -- conrelid is the id of the source table
-                ON k.attnum = a.attnum AND c.conrelid = a.attrelid
-        group by
-            c.oid
-    ),
-    foreign_constraint_with_foreign_columns as (
-        select
-            c.oid,
-            array_agg(
-                a.attname::text
-                ORDER BY
-                    k.n ASC
-            ) as foreign_column_names
-        from
-            foreign_constraints AS c
-            -- confkey is a list of the column indices on the foreign
-            -- table
-            CROSS JOIN LATERAL unnest(c.confkey) WITH ORDINALITY AS k (attnum, n)
-            JOIN pg_attribute AS a
-                -- confrelid is the id of the foreign table
-                ON k.attnum = a.attnum AND c.confrelid = a.attrelid
-        group by
-            c.oid
-    )
+-- Match the two parameter arrays of schema names and table names by
+-- position. A NULL schema uses current_schema() for the lookup and remains
+-- NULL in the result so the caller can match the original entity definition.
 SELECT
-    fkey_constraint.conname::text as fkey_name,
-    src_table.relname::text AS source_table,
+    fk.conname::text AS fkey_name,
+    requested.input_schema AS source_schema,
+    requested.input_table AS source_table,
+    foreign_namespace.nspname::text AS referenced_schema,
     foreign_table.relname::text AS referenced_table,
-    -- NB: postgres arrays are one-indexed!
-    src_columns.column_names[1],
-    foreign_columns.foreign_column_names[1],
-    fkey_constraint.confupdtype,
-    fkey_constraint.confdeltype
-from
-    foreign_constraints AS fkey_constraint
-    inner join foreign_constraint_with_source_columns src_columns
-        on src_columns.oid = fkey_constraint.oid
-    inner join foreign_constraint_with_foreign_columns foreign_columns
-        on foreign_columns.oid = fkey_constraint.oid
-    inner join pg_class src_table
-        on src_table.oid = fkey_constraint.conrelid
-    inner join pg_class foreign_table
-        on foreign_table.oid = fkey_constraint.confrelid
-
--- In the future, we may want to look at multi-column FK constraints too. but
--- for now we only care about single-column constraints.
-where
-    array_length(src_columns.column_names, 1) = 1
-    and array_length(foreign_columns.foreign_column_names, 1) = 1;
+    src_column.attname::text AS source_column,
+    foreign_column.attname::text AS referenced_column,
+    fk.confupdtype,
+    fk.confdeltype
+FROM
+    unnest(?::text[], ?::text[]) AS requested(input_schema, input_table)
+    INNER JOIN pg_namespace src_namespace
+        ON src_namespace.nspname = coalesce(requested.input_schema, current_schema()::text)
+    INNER JOIN pg_class src_table
+        ON src_table.relnamespace = src_namespace.oid
+        AND src_table.relname = requested.input_table
+    INNER JOIN pg_constraint fk
+        ON fk.conrelid = src_table.oid
+    INNER JOIN pg_class foreign_table
+        ON foreign_table.oid = fk.confrelid
+    INNER JOIN pg_namespace foreign_namespace
+        ON foreign_namespace.oid = foreign_table.relnamespace
+    INNER JOIN pg_attribute src_column
+        ON src_column.attrelid = fk.conrelid
+        AND src_column.attnum = fk.conkey[1]
+    INNER JOIN pg_attribute foreign_column
+        ON foreign_column.attrelid = fk.confrelid
+        AND foreign_column.attnum = fk.confkey[1]
+WHERE
+    fk.contype = 'f'
+    -- Check the constraint itself, since a table can be requested both
+    -- with and without its schema. Only single-column keys are supported.
+    AND array_length(fk.conkey, 1) = 1
+    AND array_length(fk.confkey, 1) = 1;

@@ -216,6 +216,24 @@
 --     name Text
 -- @
 --
+-- == Choosing a table schema
+--
+-- Use @schema=@ on an entity to qualify its table name. It can appear before
+-- or after @sql=@. Persistent quotes the schema and table separately.
+--
+-- @
+-- Person schema=accounts sql=people
+--     name Text
+-- @
+--
+-- Create the PostgreSQL schema or MySQL database and grant access before
+-- running migrations. On SQLite, use @attachDatabaseFile@ on each connection
+-- to attach a database under that name. SQLite only permits foreign keys
+-- between tables in the same database. Without @schema=@, table names remain
+-- unqualified. MongoDB and Redis ignore this attribute.
+--
+-- @since 2.19.0.0
+--
 -- == Change table/collection key definition (field name and\/or type, persistent >= 2.1)
 --
 -- @Id@ defines the column to use to define the key of the entity.

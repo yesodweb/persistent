@@ -11,6 +11,8 @@ module Database.Persist.EntityDef
       -- * Accessors
     , getEntityHaskellName
     , getEntityDBName
+    , getEntitySchema
+    , getQualifiedEntityName
     , getEntityFields
     , getEntityFieldsDatabase
     , getEntityForeignDefs
@@ -32,6 +34,7 @@ module Database.Persist.EntityDef
     , setEntityId
     , setEntityIdDef
     , setEntityDBName
+    , setEntitySchema
     , overEntityFields
 
       -- * Related Types
@@ -89,13 +92,25 @@ getEntityHaskellName
     -> EntityNameHS
 getEntityHaskellName = entityHaskell
 
--- | Return the database name for the given entity.
+-- | Return the unqualified database name for the given entity.
 --
 -- @since 2.13.0.0
 getEntityDBName
     :: EntityDef
     -> EntityNameDB
 getEntityDBName = entityDB
+
+-- | Get the schema specified with @schema=@, or 'Nothing' for the default.
+--
+-- @since 2.19.0.0
+getEntitySchema :: EntityDef -> Maybe SchemaNameDB
+getEntitySchema = entitySchema
+
+-- | Get both parts of an entity's database name.
+--
+-- @since 2.19.0.0
+getQualifiedEntityName :: EntityDef -> QualifiedEntityName
+getQualifiedEntityName def = QualifiedEntityName (getEntitySchema def) (getEntityDBName def)
 
 getEntityExtra :: EntityDef -> Map Text [[Text]]
 getEntityExtra = entityExtra
@@ -105,6 +120,12 @@ getEntityExtra = entityExtra
 -- @since 2.13.0.0
 setEntityDBName :: EntityNameDB -> EntityDef -> EntityDef
 setEntityDBName db ed = ed{entityDB = db}
+
+-- | Set or clear the entity's schema without changing its table name.
+--
+-- @since 2.19.0.0
+setEntitySchema :: Maybe SchemaNameDB -> EntityDef -> EntityDef
+setEntitySchema schema ed = ed{entitySchema = schema}
 
 getEntityComments :: EntityDef -> Maybe Text
 getEntityComments = entityComments

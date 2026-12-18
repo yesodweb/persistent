@@ -1,4 +1,7 @@
-## Unreleased changes
+# 2.13.3.0
+
+* [#1561](https://github.com/yesodweb/persistent/pull/1561)
+  * Expose `SchemaTest` to check SQL schema support across backends.
 
 # 2.13.2.1
 * [#1610](https://github.com/yesodweb/persistent/pull/1610)

@@ -61,7 +61,7 @@ migrateEntitiesStructured
     -> [EntityDef]
     -> IO (Either [Text] [AlterDB])
 migrateEntitiesStructured overrides getStmt allDefs defsToMigrate = do
-    r <- collectSchemaState getStmt (map getEntityDBName defsToMigrate)
+    r <- collectSchemaState getStmt (map getQualifiedEntityName defsToMigrate)
     pure $ case r of
         Right schemaState ->
             migrateEntitiesFromSchemaState overrides schemaState allDefs defsToMigrate
@@ -89,7 +89,7 @@ mockMigrateStructured overrides allDefs entity =
 -- first phase. This data type represents all of the data that's gathered during
 -- the first phase: information about the current state of the entities we're
 -- migrating in the database.
-newtype SchemaState = SchemaState (Map EntityNameDB EntitySchemaState)
+newtype SchemaState = SchemaState (Map QualifiedEntityName EntitySchemaState)
     deriving (Eq, Show)
 
 -- | The state of a particular entity (i.e. table) in the database; we generate
@@ -103,7 +103,12 @@ data EntitySchemaState
 
 -- | Information about an existing table in the database
 data ExistingEntitySchemaState = ExistingEntitySchemaState
-    { essColumns :: Map FieldNameDB (Column, (Set ColumnReference))
+    { essCurrentSchema :: Maybe SchemaNameDB
+    -- ^ The connection's current schema, for comparing unqualified references
+    -- with the fully qualified names returned by the catalog.
+    --
+    -- @since 2.15.0.0
+    , essColumns :: Map FieldNameDB (Column, (Set ColumnReference))
     -- ^ The columns in this entity, together with the set of foreign key
     -- constraints that they are subject to. Usually the ColumnReference list
     -- will contain 0-1 elements, but in the event that there are multiple FK
@@ -124,48 +129,63 @@ data ExistingEntitySchemaState = ExistingEntitySchemaState
 -- about each of the entities in the given list. Every entity name in the input
 -- should be present in the returned Map.
 collectSchemaState
-    :: (Text -> IO Statement) -> [EntityNameDB] -> IO (Either Text SchemaState)
-collectSchemaState getStmt entityNames = runExceptT $ do
+    :: (Text -> IO Statement) -> [QualifiedEntityName] -> IO (Either Text SchemaState)
+collectSchemaState getStmt names = runExceptT $ do
+    let
+        entityNames = Set.toList $ Set.fromList names
     existence <- getTableExistence getStmt entityNames
     columns <- getColumnsWithoutReferences getStmt entityNames
     constraints <- getConstraints getStmt entityNames
     foreignKeyReferences <- getForeignKeyReferences getStmt entityNames
 
     fmap (SchemaState . Map.fromList) $
-        for entityNames $ \entityNameDB -> do
-            tableExists <- case Map.lookup entityNameDB existence of
-                Just e -> pure e
-                Nothing ->
-                    throwError
-                        ("Missing entity name from existence map: " <> unEntityNameDB entityNameDB)
-
-            if tableExists
-                then do
-                    essColumns <- case Map.lookup entityNameDB columns of
-                        Just cols ->
-                            pure $ Map.fromList $ flip map cols $ \c ->
-                                ( cName c
-                                ,
-                                    ( c
-                                    , fromMaybe Set.empty $
-                                        Map.lookup (cName c) =<< Map.lookup entityNameDB foreignKeyReferences
-                                    )
-                                )
-                        Nothing ->
-                            throwError
-                                ("Missing entity name from columns map: " <> unEntityNameDB entityNameDB)
-
+        for entityNames $ \name ->
+            case Map.lookup name existence of
+                Nothing -> pure (name, EntityDoesNotExist)
+                Just essCurrentSchema -> do
+                    cols <- case Map.lookup name columns of
+                        Just cols -> pure cols
+                        Nothing -> throwError $ "Missing entity in columns map: " <> escapeQualified name
                     let
-                        essUniqueConstraints = fromMaybe Map.empty (Map.lookup entityNameDB constraints)
+                        refs = Map.findWithDefault Map.empty name foreignKeyReferences
+                        essColumns =
+                            Map.fromList
+                                [ (cName c, (c, Map.findWithDefault Set.empty (cName c) refs))
+                                | c <- cols
+                                ]
+                        essUniqueConstraints = Map.findWithDefault Map.empty name constraints
                     pure
-                        ( entityNameDB
-                        , EntityExists $ ExistingEntitySchemaState{essColumns, essUniqueConstraints}
+                        ( name
+                        , EntityExists $
+                            ExistingEntitySchemaState{essCurrentSchema, essColumns, essUniqueConstraints}
                         )
-                else
-                    pure
-                        ( entityNameDB
-                        , EntityDoesNotExist
-                        )
+
+-- | Pair the two arrays by position. Matching each name with its own schema
+-- keeps all four catalog queries batched even for same-named tables. Retain
+-- NULL in the returned key for a model that uses the connection's default.
+--
+-- @since 2.15.0.0
+tableParameters :: [QualifiedEntityName] -> [PersistValue]
+tableParameters names =
+    [ PersistArray $
+        map (maybe PersistNull (PersistText . unSchemaNameDB) . qualifiedSchema) names
+    , PersistArray $ map (PersistText . unEntityNameDB . qualifiedTable) names
+    ]
+
+-- | Join the catalog to the paired schema and table names in 'tableParameters'.
+--
+-- @since 2.15.0.0
+requestedTables :: Text
+requestedTables = "JOIN unnest(?::text[], ?::text[]) AS requested(input_schema, input_table) "
+
+-- | Decode an optional schema from one of the catalog queries.
+--
+-- @since 2.15.0.0
+parseSchema :: PersistValue -> Either Text (Maybe SchemaNameDB)
+parseSchema PersistNull = Right Nothing
+parseSchema (PersistText name) = Right $ Just $ SchemaNameDB name
+parseSchema other =
+    Left $ "Invalid schema name in the PostgreSQL catalog: " <> T.pack (show other)
 
 runStmt
     :: (Show a)
@@ -182,57 +202,44 @@ runStmt getStmt sql values process = do
             (\src -> runConduit $ src .| CL.map process .| CL.consume)
     pure results
 
--- | Check for the existence of each of the input tables. The keys in the
--- returned Map are exactly the entity names in the argument; True means the
--- table exists.
+-- | For each existing table also fetch current_schema(), so that comparison
+-- of foreign keys needs no additional round trip.
 getTableExistence
     :: (Text -> IO Statement)
-    -> [EntityNameDB]
-    -> ExceptT Text IO (Map EntityNameDB Bool)
+    -> [QualifiedEntityName]
+    -> ExceptT Text IO (Map QualifiedEntityName (Maybe SchemaNameDB))
 getTableExistence getStmt entityNames = do
-    results <-
-        liftIO $
-            runStmt
-                getStmt
-                getTableExistenceSql
-                [PersistArray (map (PersistText . unEntityNameDB) entityNames)]
-                processTable
-    case partitionEithers results of
-        ([], xs) ->
-            let
-                existing = Set.fromList xs
-             in
-                pure $ Map.fromList $ map (\n -> (n, Set.member n existing)) entityNames
-        (errs, _) -> throwError (T.intercalate "\n" errs)
+    rows <- liftIO $ runStmt getStmt sql (tableParameters entityNames) processTable
+    Map.fromList <$> liftEither (sequence rows)
   where
-    getTableExistenceSql =
-        "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname != 'pg_catalog'"
-            <> " AND schemaname != 'information_schema' AND tablename=ANY (?)"
+    sql =
+        T.concat
+            [ "SELECT input_schema, input_table, current_schema()::text "
+            , "FROM pg_catalog.pg_tables "
+            , requestedTables
+            , "ON schemaname = COALESCE(input_schema, current_schema()::text) "
+            , "AND tablename = input_table"
+            ]
 
-    processTable :: [PersistValue] -> Either Text EntityNameDB
-    processTable resultRow = do
-        fmap EntityNameDB $
-            case resultRow of
-                [PersistText tableName] ->
-                    pure tableName
-                [PersistByteString tableName] ->
-                    pure (T.decodeUtf8 tableName)
-                other ->
-                    throwError $ T.pack $ "Invalid result from information_schema: " ++ show other
+    processTable [schema, PersistText table, current] = do
+        qualifier <- parseSchema schema
+        currentSchema <- parseSchema current
+        pure (QualifiedEntityName qualifier (EntityNameDB table), currentSchema)
+    processTable other = Left $ "Invalid result from pg_tables: " <> T.pack (show other)
 
 -- | Get all columns for the listed tables from the database, ignoring foreign
 -- key references (those are filled in later).
 getColumnsWithoutReferences
     :: (Text -> IO Statement)
-    -> [EntityNameDB]
-    -> ExceptT Text IO (Map EntityNameDB [Column])
+    -> [QualifiedEntityName]
+    -> ExceptT Text IO (Map QualifiedEntityName [Column])
 getColumnsWithoutReferences getStmt entityNames = do
     results <-
         liftIO $
             runStmt
                 getStmt
                 getColumnsSql
-                [PersistArray (map (PersistText . unEntityNameDB) entityNames)]
+                (tableParameters entityNames)
                 processColumn
     case partitionEithers results of
         ([], xs) -> pure $ Map.fromListWith (++) $ map (second (: [])) xs
@@ -240,8 +247,7 @@ getColumnsWithoutReferences getStmt entityNames = do
   where
     getColumnsSql =
         T.concat
-            [ "SELECT "
-            , "table_name "
+            [ "SELECT input_schema, input_table "
             , ",column_name "
             , ",is_nullable "
             , ",COALESCE(domain_name, udt_name)" -- See DOMAINS below
@@ -251,9 +257,10 @@ getColumnsWithoutReferences getStmt entityNames = do
             , ",numeric_scale "
             , ",character_maximum_length "
             , "FROM information_schema.columns "
+            , requestedTables
+            , "ON table_schema = COALESCE(input_schema, current_schema()::text) "
+            , "AND table_name = input_table "
             , "WHERE table_catalog=current_database() "
-            , "AND table_schema=current_schema() "
-            , "AND table_name=ANY (?) "
             ]
 
     -- DOMAINS Postgres supports the concept of domains, which are data types
@@ -263,10 +270,11 @@ getColumnsWithoutReferences getStmt entityNames = do
     -- foo TYPE email This code exists to use the domain name (email), instead
     -- of the underlying type (varchar).  This is tested in
     -- EquivalentTypeTest.hs
-    processColumn :: [PersistValue] -> Either Text (EntityNameDB, Column)
+    processColumn :: [PersistValue] -> Either Text (QualifiedEntityName, Column)
     processColumn resultRow = do
         case resultRow of
-            [ PersistText tableName
+            [ schema
+                , PersistText tableName
                 , PersistText columnName
                 , PersistText isNullable
                 , PersistText typeName
@@ -276,6 +284,7 @@ getColumnsWithoutReferences getStmt entityNames = do
                 , numericScale
                 , maxlen
                 ] -> mapLeft (addErrorContext tableName columnName) $ do
+                    qualifier <- parseSchema schema
                     defaultValue' <-
                         case defaultValue of
                             PersistNull ->
@@ -303,7 +312,7 @@ getColumnsWithoutReferences getStmt entityNames = do
                     t <- getType numericPrecision numericScale typeStr
 
                     pure
-                        ( EntityNameDB tableName
+                        ( QualifiedEntityName qualifier (EntityNameDB tableName)
                         , Column
                             { cName = FieldNameDB columnName
                             , cNull = isNullable == "YES"
@@ -385,15 +394,15 @@ addErrorContext tableName columnName originalMsg =
 -- keys and primary keys (those go in the Column data type)
 getConstraints
     :: (Text -> IO Statement)
-    -> [EntityNameDB]
-    -> ExceptT Text IO (Map EntityNameDB (Map ConstraintNameDB [FieldNameDB]))
+    -> [QualifiedEntityName]
+    -> ExceptT Text IO (Map QualifiedEntityName (Map ConstraintNameDB [FieldNameDB]))
 getConstraints getStmt entityNames = do
     results <-
         liftIO $
             runStmt
                 getStmt
                 getConstraintsSql
-                [PersistArray (map (PersistText . unEntityNameDB) entityNames)]
+                (tableParameters entityNames)
                 processConstraint
     case partitionEithers results of
         ([], xs) -> pure $ Map.unionsWith (Map.unionWith (<>)) xs
@@ -401,39 +410,32 @@ getConstraints getStmt entityNames = do
   where
     getConstraintsSql =
         T.concat
-            [ "SELECT "
-            , "c.table_name, "
-            , "c.constraint_name, "
-            , "c.column_name "
-            , "FROM information_schema.key_column_usage AS c, "
-            , "information_schema.table_constraints AS k "
-            , "WHERE c.table_catalog=current_database() "
-            , "AND c.table_catalog=k.table_catalog "
-            , "AND c.table_schema=current_schema() "
+            [ "SELECT input_schema, input_table, c.constraint_name::text, c.column_name::text "
+            , "FROM information_schema.key_column_usage AS c "
+            , requestedTables
+            , "ON c.table_schema = COALESCE(input_schema, current_schema()::text) "
+            , "AND c.table_name = input_table "
+            , "JOIN information_schema.table_constraints AS k "
+            , "ON c.table_catalog=k.table_catalog "
             , "AND c.table_schema=k.table_schema "
-            , "AND c.table_name=ANY (?) "
             , "AND c.table_name=k.table_name "
             , "AND c.constraint_name=k.constraint_name "
+            , "WHERE c.table_catalog=current_database() "
             , "AND NOT k.constraint_type IN ('PRIMARY KEY', 'FOREIGN KEY') "
             , "ORDER BY c.constraint_name, c.column_name"
             ]
 
     processConstraint
         :: [PersistValue]
-        -> Either Text (Map EntityNameDB (Map ConstraintNameDB [FieldNameDB]))
-    processConstraint resultRow = do
-        (tableName, constraintName, columnName) <- case resultRow of
-            [PersistText tab, PersistText con, PersistText col] ->
-                pure (tab, con, col)
-            [PersistByteString tab, PersistByteString con, PersistByteString col] ->
-                pure (T.decodeUtf8 tab, T.decodeUtf8 con, T.decodeUtf8 col)
-            o ->
-                throwError $ T.pack $ "unexpected datatype returned for postgres o=" ++ show o
-
+        -> Either Text (Map QualifiedEntityName (Map ConstraintNameDB [FieldNameDB]))
+    processConstraint [schema, PersistText table, PersistText constraint, PersistText column] = do
+        qualifier <- parseSchema schema
         pure $
             Map.singleton
-                (EntityNameDB tableName)
-                (Map.singleton (ConstraintNameDB constraintName) [FieldNameDB columnName])
+                (QualifiedEntityName qualifier $ EntityNameDB table)
+                (Map.singleton (ConstraintNameDB constraint) [FieldNameDB column])
+    processConstraint other =
+        Left $ "Unexpected PostgreSQL constraint metadata: " <> T.pack (show other)
 
 -- | Get foreign key constraint information for all columns in the supplied
 -- tables from the database. We return a list of references per column because
@@ -446,15 +448,18 @@ getConstraints getStmt entityNames = do
 -- persistent-postgresql handles.
 getForeignKeyReferences
     :: (Text -> IO Statement)
-    -> [EntityNameDB]
-    -> ExceptT Text IO (Map EntityNameDB (Map FieldNameDB (Set ColumnReference)))
+    -> [QualifiedEntityName]
+    -> ExceptT
+        Text
+        IO
+        (Map QualifiedEntityName (Map FieldNameDB (Set ColumnReference)))
 getForeignKeyReferences getStmt entityNames = do
     results <-
         liftIO $
             runStmt
                 getStmt
                 getForeignKeyReferencesSql
-                [PersistArray (map (PersistText . unEntityNameDB) entityNames)]
+                (tableParameters entityNames)
                 processForeignKeyReference
     case partitionEithers results of
         ([], xs) -> pure $ Map.unionsWith (Map.unionWith Set.union) xs
@@ -464,54 +469,39 @@ getForeignKeyReferences getStmt entityNames = do
 
     processForeignKeyReference
         :: [PersistValue]
-        -> Either Text (Map EntityNameDB (Map FieldNameDB (Set ColumnReference)))
-    processForeignKeyReference resultRow = do
-        ( sourceTableName
-            , sourceColumnName
-            , refTableName
-            , constraintName
-            , updRule
-            , delRule
-            ) <-
-            case resultRow of
-                [ PersistText constrName
-                    , PersistText srcTable
-                    , PersistText refTable
-                    , PersistText srcColumn
-                    , PersistText _refColumn
-                    , PersistText updRule
-                    , PersistText delRule
-                    ] ->
-                        pure
-                            ( EntityNameDB srcTable
-                            , FieldNameDB srcColumn
-                            , EntityNameDB refTable
-                            , ConstraintNameDB constrName
-                            , updRule
-                            , delRule
-                            )
-                other ->
-                    throwError $ T.pack $ "unexpected row returned for postgres: " ++ show other
-
-        fcOnUpdate <- parseCascade updRule
-        fcOnDelete <- parseCascade delRule
-
-        let
-            columnRef =
-                ColumnReference
-                    { crTableName = refTableName
-                    , crConstraintName = constraintName
-                    , crFieldCascade =
-                        FieldCascade
-                            { fcOnUpdate = Just fcOnUpdate
-                            , fcOnDelete = Just fcOnDelete
-                            }
-                    }
-
-        pure $
-            Map.singleton
-                sourceTableName
-                (Map.singleton sourceColumnName (Set.singleton columnRef))
+        -> Either Text (Map QualifiedEntityName (Map FieldNameDB (Set ColumnReference)))
+    processForeignKeyReference
+        [ PersistText constraint
+            , sourceSchema
+            , PersistText sourceTable
+            , PersistText targetSchema
+            , PersistText targetTable
+            , PersistText sourceColumn
+            , PersistText _targetColumn
+            , PersistText updateRule
+            , PersistText deleteRule
+            ] = do
+            qualifier <- parseSchema sourceSchema
+            onUpdate <- parseCascade updateRule
+            onDelete <- parseCascade deleteRule
+            let
+                source = QualifiedEntityName qualifier (EntityNameDB sourceTable)
+                columnRef =
+                    ColumnReference
+                        { crTableName = EntityNameDB targetTable
+                        , crSchemaName = Just $ SchemaNameDB targetSchema
+                        , crConstraintName = ConstraintNameDB constraint
+                        , crFieldCascade =
+                            FieldCascade
+                                { fcOnUpdate = Just onUpdate
+                                , fcOnDelete = Just onDelete
+                                }
+                        }
+            pure $
+                Map.singleton source $
+                    Map.singleton (FieldNameDB sourceColumn) (Set.singleton columnRef)
+    processForeignKeyReference other =
+        Left $ "Unexpected PostgreSQL foreign key metadata: " <> T.pack (show other)
 
 -- Parse a cascade action as represented in pg_constraint
 parseCascade :: Text -> Either Text CascadeAction
@@ -545,7 +535,7 @@ migrateEntitiesFromSchemaState overrides (SchemaState schemaStateMap) allDefs de
         go :: EntityDef -> Either Text [AlterDB]
         go entity = do
             let
-                name = getEntityDBName entity
+                name = getQualifiedEntityName entity
             case Map.lookup name schemaStateMap of
                 Just entityState ->
                     Right $ migrateEntityFromSchemaState overrides entityState allDefs entity
@@ -566,22 +556,23 @@ migrateEntityFromSchemaState overrides schemaState allDefs entity =
     case schemaState of
         EntityDoesNotExist ->
             (addTable newcols entity) : uniques ++ references ++ foreignsAlt
-        EntityExists ExistingEntitySchemaState{essColumns, essUniqueConstraints} ->
-            let
-                (acs, ats) =
-                    getAlters
-                        allDefs
-                        entity
-                        (newcols, udspair)
-                        ( map pickColumnReference (Map.elems essColumns)
-                        , Map.toList essUniqueConstraints
-                        )
-                acs' = map (AlterColumn name) acs
-                ats' = map (AlterTable name) ats
-             in
-                acs' ++ ats'
+        EntityExists
+            ExistingEntitySchemaState{essCurrentSchema, essColumns, essUniqueConstraints} ->
+                let
+                    (acs, ats) =
+                        getAlters
+                            allDefs
+                            entity
+                            (newcols, udspair)
+                            ( map (pickColumnReference essCurrentSchema) (Map.elems essColumns)
+                            , Map.toList essUniqueConstraints
+                            )
+                    acs' = map (AlterColumn name) acs
+                    ats' = map (AlterTable name) ats
+                 in
+                    acs' ++ ats'
   where
-    name = getEntityDBName entity
+    name = getQualifiedEntityName entity
     (newcols', udefs, fdefs) = postgresMkColumns overrides allDefs entity
     newcols = filter (not . safeToRemove entity . cName) newcols'
     udspair = map udToPair udefs
@@ -609,7 +600,7 @@ migrateEntityFromSchemaState overrides schemaState allDefs entity =
     --
     -- See https://github.com/yesodweb/persistent/issues/1611#issuecomment-3613251095 for
     -- more info
-    pickColumnReference (oldCol, oldReferences) =
+    pickColumnReference currentSchema (oldCol, oldReferences) =
         case List.find (\c -> cName c == cName oldCol) newcols of
             Just new -> fromMaybe oldCol $ do
                 -- Note that if this do block evaluates to Nothing, it means
@@ -635,7 +626,12 @@ migrateEntityFromSchemaState overrides schemaState allDefs entity =
                 -- an FK constraint of that name exists in the DB, return it, so
                 -- that `getAlters` can check that the constraint is set up
                 -- correctly
-                pure $ oldCol{cReference = Just oldRef}
+                let
+                    ref
+                        | isNothing (crSchemaName newRef) && crSchemaName oldRef == currentSchema =
+                            oldRef{crSchemaName = Nothing}
+                        | otherwise = oldRef
+                pure $ oldCol{cReference = Just ref}
             Nothing ->
                 -- We have a column that exists in the DB but not in the
                 -- EntityDef. We can no-op here, since `getAlters` will handle
@@ -661,7 +657,7 @@ data AlterColumn
     | NoDefault Column
     | UpdateNullToValue Column Text
     | AddReference
-        EntityNameDB
+        QualifiedEntityName
         ConstraintNameDB
         (NEL.NonEmpty FieldNameDB)
         [Text]
@@ -681,9 +677,9 @@ data AlterTable
 --
 -- @since 2.17.1.0
 data AlterDB
-    = AddTable EntityNameDB EntityIdDef [Column]
-    | AlterColumn EntityNameDB AlterColumn
-    | AlterTable EntityNameDB AlterTable
+    = AddTable QualifiedEntityName EntityIdDef [Column]
+    | AlterColumn QualifiedEntityName AlterColumn
+    | AlterTable QualifiedEntityName AlterTable
     deriving (Show, Eq)
 
 -- | Create a table if it doesn't exist.
@@ -704,7 +700,7 @@ addTable cols entity =
             Just (cName c) /= fmap fieldDB (getEntityIdField entity)
                 && not (safeToRemove entity (cName c))
     entityId = getEntityId entity
-    name = getEntityDBName entity
+    name = getQualifiedEntityName entity
 
 maySerial :: SqlType -> Maybe Text -> Text
 maySerial SqlInt64 Nothing = " SERIAL8 "
@@ -781,7 +777,7 @@ sqlTypeEq x y =
 equivalentRef :: Maybe ColumnReference -> Maybe ColumnReference -> Bool
 equivalentRef Nothing Nothing = True
 equivalentRef (Just cr1) (Just cr2) =
-    crTableName cr1 == crTableName cr2
+    columnReferenceTarget cr1 == columnReferenceTarget cr2
         && crConstraintName cr1 == crConstraintName cr2
         && eqCascade (fcOnUpdate $ crFieldCascade cr1) (fcOnUpdate $ crFieldCascade cr2)
         && eqCascade (fcOnDelete $ crFieldCascade cr1) (fcOnDelete $ crFieldCascade cr2)
@@ -860,20 +856,24 @@ getAddReference
     -> FieldNameDB
     -> ColumnReference
     -> Maybe AlterDB
-getAddReference allDefs entity cname cr@ColumnReference{crTableName = s, crConstraintName = constraintName} = do
+getAddReference allDefs entity cname ref = do
     guard $ Just cname /= fmap fieldDB (getEntityIdField entity)
     pure $
         AlterColumn
-            table
-            (AddReference s constraintName (cname NEL.:| []) id_ (crFieldCascade cr))
+            (getQualifiedEntityName entity)
+            ( AddReference
+                target
+                (crConstraintName ref)
+                (cname NEL.:| [])
+                referencedColumns
+                (crFieldCascade ref)
+            )
   where
-    table = getEntityDBName entity
-    id_ =
-        fromMaybe
-            (error $ "Could not find ID of entity " ++ show s)
-            $ do
-                entDef <- find ((== s) . getEntityDBName) allDefs
-                return $ NEL.toList $ Util.dbIdColumnsEsc escapeF entDef
+    target = columnReferenceTarget ref
+    referencedColumns =
+        case find ((== target) . getQualifiedEntityName) allDefs of
+            Just parent -> NEL.toList $ Util.dbIdColumnsEsc escapeF parent
+            Nothing -> error $ "Could not find ID of entity " ++ show target
 
 mkForeignAlt
     :: EntityDef
@@ -885,13 +885,13 @@ mkForeignAlt entity fdef = case NEL.nonEmpty childfields of
       where
         addReference =
             AddReference
-                (foreignRefTableDBName fdef)
+                (foreignDefTarget fdef)
                 constraintName
                 childfields'
                 escapedParentFields
                 (foreignFieldCascade fdef)
   where
-    tableName_ = getEntityDBName entity
+    tableName_ = getQualifiedEntityName entity
     constraintName =
         foreignConstraintNameDBName fdef
     (childfields, parentfields) =
@@ -904,6 +904,12 @@ escapeC = escapeWith escape
 
 escapeE :: EntityNameDB -> Text
 escapeE = escapeWith escape
+
+-- | Escape a schema-qualified table name for use in DDL.
+--
+-- @since 2.15.0.0
+escapeQualified :: QualifiedEntityName -> Text
+escapeQualified = Util.escapeQualifiedName escape
 
 escapeF :: FieldNameDB -> Text
 escapeF = escapeWith escape
@@ -942,7 +948,7 @@ showAlterDb (AddTable name entityId nonIdCols) = (False, rawText)
         T.concat
             -- Lower case e: see Database.Persist.Sql.Migration
             [ "CREATe TABLE " -- DO NOT FIX THE CAPITALIZATION!
-            , escapeE name
+            , escapeQualified name
             , "("
             , idtxt
             , if null nonIdCols then "" else ","
@@ -956,11 +962,11 @@ showAlterDb (AlterColumn t ac) =
     isUnsafe _ = False
 showAlterDb (AlterTable t at) = (False, showAlterTable t at)
 
-showAlterTable :: EntityNameDB -> AlterTable -> Text
+showAlterTable :: QualifiedEntityName -> AlterTable -> Text
 showAlterTable table (AddUniqueConstraint cname cols) =
     T.concat
         [ "ALTER TABLE "
-        , escapeE table
+        , escapeQualified table
         , " ADD CONSTRAINT "
         , escapeC cname
         , " UNIQUE("
@@ -970,16 +976,16 @@ showAlterTable table (AddUniqueConstraint cname cols) =
 showAlterTable table (DropConstraint cname) =
     T.concat
         [ "ALTER TABLE "
-        , escapeE table
+        , escapeQualified table
         , " DROP CONSTRAINT "
         , escapeC cname
         ]
 
-showAlter :: EntityNameDB -> AlterColumn -> Text
+showAlter :: QualifiedEntityName -> AlterColumn -> Text
 showAlter table (ChangeType c t extra) =
     T.concat
         [ "ALTER TABLE "
-        , escapeE table
+        , escapeQualified table
         , " ALTER COLUMN "
         , escapeF (cName c)
         , " TYPE "
@@ -989,7 +995,7 @@ showAlter table (ChangeType c t extra) =
 showAlter table (IsNull c) =
     T.concat
         [ "ALTER TABLE "
-        , escapeE table
+        , escapeQualified table
         , " ALTER COLUMN "
         , escapeF (cName c)
         , " DROP NOT NULL"
@@ -997,7 +1003,7 @@ showAlter table (IsNull c) =
 showAlter table (NotNull c) =
     T.concat
         [ "ALTER TABLE "
-        , escapeE table
+        , escapeQualified table
         , " ALTER COLUMN "
         , escapeF (cName c)
         , " SET NOT NULL"
@@ -1005,21 +1011,21 @@ showAlter table (NotNull c) =
 showAlter table (AddColumn col) =
     T.concat
         [ "ALTER TABLE "
-        , escapeE table
+        , escapeQualified table
         , " ADD COLUMN "
         , showColumn col
         ]
 showAlter table (Drop c _) =
     T.concat
         [ "ALTER TABLE "
-        , escapeE table
+        , escapeQualified table
         , " DROP COLUMN "
         , escapeF (cName c)
         ]
 showAlter table (Default c s) =
     T.concat
         [ "ALTER TABLE "
-        , escapeE table
+        , escapeQualified table
         , " ALTER COLUMN "
         , escapeF (cName c)
         , " SET DEFAULT "
@@ -1028,7 +1034,7 @@ showAlter table (Default c s) =
 showAlter table (NoDefault c) =
     T.concat
         [ "ALTER TABLE "
-        , escapeE table
+        , escapeQualified table
         , " ALTER COLUMN "
         , escapeF (cName c)
         , " DROP DEFAULT"
@@ -1036,7 +1042,7 @@ showAlter table (NoDefault c) =
 showAlter table (UpdateNullToValue c s) =
     T.concat
         [ "UPDATE "
-        , escapeE table
+        , escapeQualified table
         , " SET "
         , escapeF (cName c)
         , "="
@@ -1048,13 +1054,13 @@ showAlter table (UpdateNullToValue c s) =
 showAlter table (AddReference reftable fkeyname t2 id2 cascade) =
     T.concat
         [ "ALTER TABLE "
-        , escapeE table
+        , escapeQualified table
         , " ADD CONSTRAINT "
         , escapeC fkeyname
         , " FOREIGN KEY("
         , T.intercalate "," $ map escapeF $ NEL.toList t2
         , ") REFERENCES "
-        , escapeE reftable
+        , escapeQualified reftable
         , "("
         , T.intercalate "," id2
         , ")"
@@ -1063,7 +1069,7 @@ showAlter table (AddReference reftable fkeyname t2 id2 cascade) =
 showAlter table (DropReference cname) =
     T.concat
         [ "ALTER TABLE "
-        , escapeE table
+        , escapeQualified table
         , " DROP CONSTRAINT "
         , escapeC cname
         ]
@@ -1175,10 +1181,10 @@ findAlters defs edef newCol oldCols =
     -- See: https://github.com/yesodweb/persistent/issues/1615
     refAdd _ | fmap fieldDB (getEntityIdField edef) == Just (cName newCol) = []
     refAdd (Just colRef) =
-        case find ((== crTableName colRef) . getEntityDBName) defs of
+        case find ((== columnReferenceTarget colRef) . getQualifiedEntityName) defs of
             Just refdef ->
                 [ AddReference
-                    (crTableName colRef)
+                    (columnReferenceTarget colRef)
                     (crConstraintName colRef)
                     (cName newCol NEL.:| [])
                     (NEL.toList $ Util.dbIdColumnsEsc escapeF refdef)
@@ -1187,5 +1193,5 @@ findAlters defs edef newCol oldCols =
             Nothing ->
                 error $
                     "could not find the entityDef for reftable["
-                        ++ show (crTableName colRef)
+                        ++ show (columnReferenceTarget colRef)
                         ++ "]"

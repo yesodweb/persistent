@@ -1,5 +1,5 @@
 name:               persistent-mysql
-version:            2.13.1.6
+version:            2.13.1.7
 license:            MIT
 license-file:       LICENSE
 author:             Felipe Lessa <felipe.lessa@gmail.com>, Michael Snoyman
@@ -40,7 +40,7 @@ library
     , monad-logger
     , mysql          >=0.2.1  && <0.3
     , mysql-simple   >=0.4.7  && <0.5
-    , persistent     >=2.18   && <3
+    , persistent     >=2.19   && <3
     , resource-pool
     , resourcet      >=1.1
     , text           >=1.2
@@ -69,7 +69,7 @@ test-suite test
   ghc-options:      -Wall
   build-depends:
       aeson
-    , base                  >=4.9 && <5
+    , base                  >=4.9    && <5
     , bytestring
     , conduit
     , containers
@@ -83,7 +83,7 @@ test-suite test
     , persistent
     , persistent-mysql
     , persistent-qq
-    , persistent-test
+    , persistent-test       >=2.13.3
     , QuickCheck
     , quickcheck-instances
     , resourcet

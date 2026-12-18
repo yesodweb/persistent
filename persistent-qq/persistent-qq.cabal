@@ -1,6 +1,6 @@
 cabal-version:      1.12
 name:               persistent-qq
-version:            2.12.0.7
+version:            2.12.0.8
 synopsis:           Provides a quasi-quoter for raw SQL for persistent
 description:
   Please see README and API docs at <http://www.stackage.org/package/persistent>.
@@ -57,9 +57,9 @@ test-suite specs
     , HUnit
     , monad-logger
     , mtl
-    , persistent         >=2.14
+    , persistent         >=2.19
     , persistent-qq
-    , persistent-sqlite
+    , persistent-sqlite  >=2.14
     , resourcet
     , template-haskell
     , text

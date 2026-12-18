@@ -359,12 +359,13 @@ liftAndFixKeys mps emEntities entityMap unboundEnt =
                     , foreignNullable =
                         $(lift fixForeignNullable)
                     , foreignRefTableDBName =
-                        $(lift fixForeignRefTableDBName)
+                        $(lift (getEntityDBName parentEntity))
+                    , foreignRefSchemaDBName =
+                        $(lift (getEntitySchema parentEntity))
                     }
                 |]
           where
-            fixForeignRefTableDBName =
-                entityDB (unboundEntityDef parentDef)
+            parentEntity = unboundEntityDef parentDef
             foreignFieldNames =
                 case unboundForeignFields of
                     FieldListImpliedId ffns ->

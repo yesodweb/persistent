@@ -45,7 +45,7 @@ import Control.Monad.IO.Class (MonadIO (..))
 import Control.Monad.IO.Unlift (MonadUnliftIO)
 import Control.Monad.Logger (MonadLoggerIO, runNoLoggingT)
 import Control.Monad.Trans.Class (lift)
-import Control.Monad.Trans.Except (ExceptT, runExceptT)
+import Control.Monad.Trans.Except (ExceptT, runExceptT, throwE)
 import Control.Monad.Trans.Reader (ReaderT, runReaderT)
 import Control.Monad.Trans.Writer (runWriterT)
 import Data.IORef (newIORef)
@@ -154,7 +154,7 @@ openMySQLConn ci logFunc = do
                             , connCommit = const $ MySQL.commit conn
                             , connRollback = const $ MySQL.rollback conn
                             , connEscapeFieldName = T.pack . escapeF
-                            , connEscapeTableName = T.pack . escapeE . getEntityDBName
+                            , connEscapeTableName = entityIdentifier
                             , connEscapeRawName = T.pack . escapeDBName . T.unpack
                             , connNoLimit = "LIMIT 18446744073709551615"
                             , -- This noLimit is suggested by MySQL's own docs, see
@@ -196,7 +196,7 @@ insertSql' ent vals =
     sql =
         T.concat
             [ "INSERT INTO "
-            , escapeET $ getEntityDBName ent
+            , entityIdentifier ent
             , "("
             , T.intercalate "," fieldNames
             , ") VALUES("
@@ -367,66 +367,47 @@ migrate'
     -> IO (Either [Text] CautiousMigration)
 migrate' connectInfo allDefs getter val = do
     let
-        name = getEntityDBName val
-    let
+        name = getQualifiedEntityName val
         (newcols, udefs, fdefs) = mysqlMkColumns allDefs val
     old <- getColumns connectInfo getter val newcols
     let
         udspair = map udToPair udefs
-    case ([], old, partitionEithers old) of
+    case partitionEithers old of
         -- Nothing found, create everything
-        ([], [], _) -> do
+        ([], []) -> do
             let
                 uniques = do
                     (uname, ucols) <- udspair
                     pure $
                         AlterTable name $
                             AddUniqueConstraint uname $
-                                map (findTypeAndMaxLen name) ucols
+                                map (findTypeAndMaxLen val) ucols
 
-            let
                 foreigns = do
-                    Column{cName = cname, cReference = Just cRef} <- newcols
-                    let
-                        refConstraintName = crConstraintName cRef
-                    let
-                        refTblName = crTableName cRef
-                    let
-                        refTarget =
-                            addReference allDefs refConstraintName refTblName cname (crFieldCascade cRef)
-
+                    Column{cName = cname, cReference = Just ref} <- newcols
                     guard $ Just cname /= fmap fieldDB (getEntityIdField val)
-                    return $ AlterColumn name refTarget
+                    pure $ AlterColumn name $ addReference allDefs cname ref
 
-            let
-                foreignsAlt =
-                    map
-                        ( \fdef ->
-                            let
-                                (childfields, parentfields) =
-                                    unzip $
-                                        map (\((_, b), (_, d)) -> (b, d)) $
-                                            foreignFields fdef
-                             in
-                                AlterColumn
-                                    name
-                                    ( AddReference
-                                        (foreignRefTableDBName fdef)
-                                        (foreignConstraintNameDBName fdef)
-                                        childfields
-                                        parentfields
-                                        (foreignFieldCascade fdef)
-                                    )
-                        )
-                        fdefs
+                foreignsAlt = do
+                    fdef <- fdefs
+                    let
+                        (childfields, parentfields) = unzip $ map (snd *** snd) $ foreignFields fdef
+                    pure $
+                        AlterColumn name $
+                            AddReference
+                                (foreignDefTarget fdef)
+                                (foreignConstraintNameDBName fdef)
+                                childfields
+                                parentfields
+                                (foreignFieldCascade fdef)
 
             return $
                 Right $
-                    map showAlterDb $
+                    map (showAlterDb connectInfo) $
                         (addTable newcols val) : uniques ++ foreigns ++ foreignsAlt
 
         -- No errors and something found, migrate
-        (_, _, ([], old')) -> do
+        ([], old') -> do
             let
                 excludeForeignKeys (xs, ys) =
                     ( map
@@ -455,19 +436,11 @@ migrate' connectInfo allDefs getter val = do
                     map (AlterTable name) ats
             return $
                 Right $
-                    map showAlterDb $
+                    map (showAlterDb connectInfo) $
                         acs' ++ ats'
 
         -- Errors
-        (_, _, (errs, _)) ->
-            return $ Left errs
-  where
-    findTypeAndMaxLen tblName col =
-        let
-            (col', ty) = findTypeOfColumn allDefs tblName col
-            (_, ml) = findMaxLenOfColumn allDefs tblName col
-         in
-            (col', ty, ml)
+        (errs, _) -> return $ Left errs
 
 addTable :: [Column] -> EntityDef -> AlterDB
 addTable cols entity =
@@ -479,14 +452,13 @@ addTable cols entity =
             , "("
             , idtxt
             , if null nonIdCols then [] else ","
-            , intercalate "," $ map showCreateColumn nonIdCols
+            , intercalate "," $ map showColumn nonIdCols
             , ")"
             ]
   where
     nonIdCols =
         filter (\c -> Just (cName c) /= fmap fieldDB (getEntityIdField entity)) cols
-    name =
-        getEntityDBName entity
+    name = getQualifiedEntityName entity
     idtxt =
         case getEntityId entity of
             EntityIdNaturalKey pdef ->
@@ -528,37 +500,19 @@ addTable cols entity =
                                     ]
                         ]
 
--- | Find out the type of a column.
-findTypeOfColumn
-    :: [EntityDef] -> EntityNameDB -> FieldNameDB -> (FieldNameDB, FieldType)
-findTypeOfColumn allDefs name col =
-    maybe
-        ( error $
-            "Could not find type of column "
-                ++ show col
-                ++ " on table "
-                ++ show name
-                ++ " (allDefs = "
-                ++ show allDefs
-                ++ ")"
-        )
-        ((,) col)
-        $ do
-            entDef <- find ((== name) . getEntityDBName) allDefs
-            fieldDef <- find ((== col) . fieldDB) (getEntityFieldsDatabase entDef)
-            return (fieldType fieldDef)
-
--- | Find out the maxlen of a column (default to 200)
-findMaxLenOfColumn
-    :: [EntityDef] -> EntityNameDB -> FieldNameDB -> (FieldNameDB, Integer)
-findMaxLenOfColumn allDefs name col =
-    maybe
-        (col, 200)
-        ((,) col)
-        $ do
-            entDef <- find ((== name) . getEntityDBName) allDefs
-            fieldDef <- find ((== col) . fieldDB) (getEntityFieldsDatabase entDef)
-            findMaxLenOfField fieldDef
+-- Look up the column on its own entity. Another database can have a table
+-- with the same name but different fields.
+findTypeAndMaxLen
+    :: EntityDef -> FieldNameDB -> (FieldNameDB, FieldType, Integer)
+findTypeAndMaxLen entity col =
+    case find ((== col) . fieldDB) (getEntityFieldsDatabase entity) of
+        Just field -> (col, fieldType field, fromMaybe 200 $ findMaxLenOfField field)
+        Nothing ->
+            error $
+                "Could not find column "
+                    <> show col
+                    <> " on table "
+                    <> show (getQualifiedEntityName entity)
 
 -- | Find out the maxlen of a field
 findMaxLenOfField :: FieldDef -> Maybe Integer
@@ -572,32 +526,21 @@ findMaxLenOfField fieldDef =
         . fieldAttrs
         $ fieldDef
 
--- | Helper for 'AddReference' that finds out the which primary key columns to reference.
-addReference
-    :: [EntityDef]
-    -- ^ List of all known 'EntityDef's.
-    -> ConstraintNameDB
-    -- ^ Foreign key name
-    -> EntityNameDB
-    -- ^ Referenced table name
-    -> FieldNameDB
-    -- ^ Column name
-    -> FieldCascade
-    -> AlterColumn
-addReference allDefs fkeyname reftable cname fc =
-    AddReference reftable fkeyname [cname] referencedColumns fc
+-- | Look up the primary key of the referenced table, including its database.
+addReference :: [EntityDef] -> FieldNameDB -> ColumnReference -> AlterColumn
+addReference allDefs cname ref =
+    AddReference
+        target
+        (crConstraintName ref)
+        [cname]
+        referencedColumns
+        (crFieldCascade ref)
   where
-    errorMessage =
-        error $
-            "Could not find ID of entity "
-                ++ show reftable
-                ++ " (allDefs = "
-                ++ show allDefs
-                ++ ")"
+    target = columnReferenceTarget ref
     referencedColumns =
-        fromMaybe errorMessage $ do
-            entDef <- find ((== reftable) . getEntityDBName) allDefs
-            return $ map fieldDB $ NEL.toList $ getEntityKeyFields entDef
+        case find ((== target) . getQualifiedEntityName) allDefs of
+            Just entity -> map fieldDB $ NEL.toList $ getEntityKeyFields entity
+            Nothing -> error $ "Could not find ID of entity " <> show target
 
 data AlterColumn
     = Change Column
@@ -610,7 +553,7 @@ data AlterColumn
     | Update' Column String
     | -- | See the definition of the 'showAlter' function to see how these fields are used.
       AddReference
-        EntityNameDB -- Referenced table
+        QualifiedEntityName -- Referenced table
         ConstraintNameDB -- Foreign key name
         [FieldNameDB] -- Referencing columns
         [FieldNameDB] -- Referenced columns
@@ -625,8 +568,8 @@ data AlterTable
 
 data AlterDB
     = AddTable String
-    | AlterColumn EntityNameDB AlterColumn
-    | AlterTable EntityNameDB AlterTable
+    | AlterColumn QualifiedEntityName AlterColumn
+    | AlterTable QualifiedEntityName AlterTable
     deriving (Show)
 
 udToPair :: UniqueDef -> (ConstraintNameDB, [FieldNameDB])
@@ -634,8 +577,23 @@ udToPair ud = (uniqueDBName ud, map snd $ NEL.toList $ uniqueFields ud)
 
 ----------------------------------------------------------------------
 
--- | Returns all of the 'Column'@s@ in the given table currently
--- in the database.
+-- An unqualified MySQL table belongs to the connection's default database.
+databaseName :: MySQL.ConnectInfo -> Maybe SchemaNameDB -> Text
+databaseName connectInfo = maybe (pack $ MySQL.connectDatabase connectInfo) unSchemaNameDB
+
+-- INFORMATION_SCHEMA returns the referenced database even when the model
+-- omits it. Treat a missing, empty or default database as unqualified.
+parseReferencedSchema
+    :: MySQL.ConnectInfo -> PersistValue -> ExceptT String IO (Maybe SchemaNameDB)
+parseReferencedSchema _ PersistNull = pure Nothing
+parseReferencedSchema connectInfo (PersistText name)
+    | T.null name || name == databaseName connectInfo Nothing = pure Nothing
+    | otherwise = pure $ Just $ SchemaNameDB name
+parseReferencedSchema _ value =
+    throwE $
+        "Unexpected REFERENCED_TABLE_SCHEMA in INFORMATION_SCHEMA: " <> show value
+
+-- | Returns all of the columns for the table currently in the database.
 getColumns
     :: (HasCallStack)
     => MySQL.ConnectInfo
@@ -693,9 +651,8 @@ getColumns connectInfo getter def cols = do
             Nothing -> rs
             (Just r) -> (unFieldNameDB $ cName c, r) : rs
     vals =
-        [ PersistText $ pack $ MySQL.connectDatabase connectInfo
+        [ PersistText $ databaseName connectInfo $ getEntitySchema def
         , PersistText $ unEntityNameDB $ getEntityDBName def
-        --   , PersistText $ unDBName $ fieldDB $ getEntityId def
         ]
 
     helperClmns = CL.mapM getIt .| CL.consume
@@ -703,7 +660,7 @@ getColumns connectInfo getter def cols = do
         getIt row =
             fmap (either Left (Right . Left))
                 . liftIO
-                . getColumn connectInfo getter (getEntityDBName def) row
+                . getColumn connectInfo getter (getQualifiedEntityName def) row
                 $ ref
           where
             ref = case row of
@@ -728,14 +685,14 @@ getColumn
     :: (HasCallStack)
     => MySQL.ConnectInfo
     -> (Text -> IO Statement)
-    -> EntityNameDB
+    -> QualifiedEntityName
     -> [PersistValue]
     -> Maybe ColumnReference
     -> IO (Either Text Column)
 getColumn
     connectInfo
     getter
-    tname
+    table
     [ PersistText cname
         , PersistText null_
         , PersistText dataType
@@ -788,7 +745,7 @@ getColumn
                         _ ->
                             fail $ "Invalid generated column: " ++ show generated
 
-                ref <- getRef (crConstraintName <$> cRef)
+                ref <- getRef cRef
 
                 let
                     colMaxLen' =
@@ -819,12 +776,13 @@ getColumn
                         }
       where
         getRef Nothing = return Nothing
-        getRef (Just refName') = do
+        getRef (Just expected) = do
             -- Foreign key (if any)
             stmt <-
                 lift . getter $
                     T.concat
                         [ "SELECT KCU.REFERENCED_TABLE_NAME, "
+                        , "KCU.REFERENCED_TABLE_SCHEMA, "
                         , "KCU.CONSTRAINT_NAME, "
                         , "KCU.ORDINAL_POSITION, "
                         , "DELETE_RULE, "
@@ -835,62 +793,71 @@ getColumn
                         , "WHERE KCU.TABLE_SCHEMA = ? "
                         , "AND KCU.TABLE_NAME   = ? "
                         , "AND KCU.COLUMN_NAME  = ? "
-                        , "AND KCU.REFERENCED_TABLE_SCHEMA = ? "
                         , "AND KCU.CONSTRAINT_NAME = ? "
                         , "ORDER BY KCU.CONSTRAINT_NAME, "
                         , "KCU.COLUMN_NAME"
                         ]
             let
                 vars =
-                    [ PersistText $ pack $ MySQL.connectDatabase connectInfo
-                    , PersistText $ unEntityNameDB tname
+                    [ PersistText $ databaseName connectInfo $ qualifiedSchema table
+                    , PersistText $ unEntityNameDB $ qualifiedTable table
                     , PersistText cname
-                    , PersistText $ pack $ MySQL.connectDatabase connectInfo
-                    , PersistText $ unConstraintNameDB refName'
+                    , PersistText $ unConstraintNameDB $ crConstraintName expected
                     ]
                 parseCascadeAction txt =
                     case txt of
-                        "RESTRICT" -> Just Restrict
-                        "CASCADE" -> Just Cascade
-                        "SET NULL" -> Just SetNull
-                        "SET DEFAULT" -> Just SetDefault
-                        "NO ACTION" -> Just NoAction
-                        _ ->
-                            error $ "Unexpected value in parseCascadeAction: " <> show txt
+                        "RESTRICT" -> pure $ Just Restrict
+                        "CASCADE" -> pure $ Just Cascade
+                        "SET NULL" -> pure $ Just SetNull
+                        "SET DEFAULT" -> pure $ Just SetDefault
+                        "NO ACTION" -> pure $ Just NoAction
+                        _ -> throwE $ "Unexpected cascade action in INFORMATION_SCHEMA: " <> show txt
 
             cntrs <-
                 liftIO $ with (stmtQuery stmt vars) (\src -> runConduit $ src .| CL.consume)
-            pure $ case cntrs of
-                [] ->
-                    Nothing
-                [ [ PersistText tab
-                        , PersistText ref
-                        , PersistInt64 pos
-                        , PersistText onDel
-                        , PersistText onUpd
+            case cntrs of
+                [] -> pure Nothing
+                [ [ PersistText targetTable
+                        , targetSchema
+                        , PersistText constraint
+                        , PersistInt64 position
+                        , PersistText onDelete
+                        , PersistText onUpdate
                         ]
-                    ] ->
-                        if pos == 1
-                            then
+                    ]
+                        | position == 1 -> do
+                            schema <- parseReferencedSchema connectInfo targetSchema
+                            updateAction <- parseCascadeAction onUpdate
+                            deleteAction <- parseCascadeAction onDelete
+                            -- Preserve an explicitly qualified default database in
+                            -- the model when comparing it with the catalog.
+                            let
+                                expectedSchema = crSchemaName expected
+                                actualSchema
+                                    | databaseName connectInfo expectedSchema == databaseName connectInfo schema =
+                                        expectedSchema
+                                    | otherwise = schema
+                            pure $
                                 Just $
                                     ColumnReference
-                                        (EntityNameDB tab)
-                                        (ConstraintNameDB ref)
-                                        FieldCascade
-                                            { fcOnUpdate = parseCascadeAction onUpd
-                                            , fcOnDelete = parseCascadeAction onDel
-                                            }
-                            else Nothing
-                xs ->
-                    error $
-                        mconcat
-                            [ "MySQL.getColumn/getRef: error fetching constraints. Expected a single result for foreign key query for table: "
-                            , T.unpack (unEntityNameDB tname)
-                            , " and column: "
-                            , T.unpack cname
-                            , " but got: "
-                            , show xs
-                            ]
+                                        { crTableName = EntityNameDB targetTable
+                                        , crSchemaName = actualSchema
+                                        , crConstraintName = ConstraintNameDB constraint
+                                        , crFieldCascade =
+                                            FieldCascade
+                                                { fcOnUpdate = updateAction
+                                                , fcOnDelete = deleteAction
+                                                }
+                                        }
+                        | otherwise -> pure Nothing
+                rows ->
+                    throwE $
+                        "Unexpected foreign key metadata for "
+                            <> show table
+                            <> "."
+                            <> T.unpack cname
+                            <> ": "
+                            <> show rows
 getColumn _ _ _ x _ =
     return $ Left $ pack $ "Invalid result from INFORMATION_SCHEMA: " ++ show x
 
@@ -957,7 +924,6 @@ getAlters
 getAlters allDefs edef (c1, u1) (c2, u2) =
     (getAltersC c1 c2, getAltersU u1 u2)
   where
-    tblName = getEntityDBName edef
     getAltersC [] old = concatMap dropColumn old
     getAltersC (new : news) old =
         let
@@ -973,7 +939,7 @@ getAlters allDefs edef (c1, u1) (c2, u2) =
     getAltersU ((name, cols) : news) old =
         case lookup name old of
             Nothing ->
-                AddUniqueConstraint name (map findTypeAndMaxLen cols)
+                AddUniqueConstraint name (map (findTypeAndMaxLen edef) cols)
                     : getAltersU news old
             Just ocols ->
                 let
@@ -983,15 +949,8 @@ getAlters allDefs edef (c1, u1) (c2, u2) =
                         then getAltersU news old'
                         else
                             DropUniqueConstraint name
-                                : AddUniqueConstraint name (map findTypeAndMaxLen cols)
+                                : AddUniqueConstraint name (map (findTypeAndMaxLen edef) cols)
                                 : getAltersU news old'
-      where
-        findTypeAndMaxLen col =
-            let
-                (col', ty) = findTypeOfColumn allDefs tblName col
-                (_, ml) = findMaxLenOfColumn allDefs tblName col
-             in
-                (col', ty, ml)
 
 -- | @findAlters x y newColumn oldColumns@ finds out what needs to be
 -- changed in the columns @oldColumns@ for @newColumn@ to be
@@ -1008,13 +967,7 @@ findAlters edef allDefs col@(Column name isNull type_ def gen _defConstraintName
         [] ->
             case ref of
                 Nothing -> ([Add' col], cols)
-                Just cr ->
-                    let
-                        tname = crTableName cr
-                        cname = crConstraintName cr
-                        cnstr = [addReference allDefs cname tname name (crFieldCascade cr)]
-                     in
-                        (Add' col : cnstr, cols)
+                Just cr -> ([Add' col, addReference allDefs name cr], cols)
         Column _ isNull' type_' def' gen' _defConstraintName' maxLen' ref' : _ ->
             let
                 -- Foreign key
@@ -1026,18 +979,9 @@ findAlters edef allDefs col@(Column name isNull type_ def gen _defConstraintName
                             []
                 refAdd =
                     case (ref == ref', ref) of
-                        ( False
-                            , Just
-                                ColumnReference
-                                    { crTableName = tname
-                                    , crConstraintName = cname
-                                    , crFieldCascade = cfc
-                                    }
-                            )
-                                | tname /= getEntityDBName edef
-                                , Just idField <- getEntityIdField edef
-                                , unConstraintNameDB cname /= unFieldNameDB (fieldDB idField) ->
-                                    [addReference allDefs cname tname name cfc]
+                        (False, Just cr)
+                            | Just name /= fmap fieldDB (getEntityIdField edef) ->
+                                [addReference allDefs name cr]
                         _ -> []
                 -- Type and nullability
                 modType
@@ -1074,16 +1018,10 @@ findAlters edef allDefs col@(Column name isNull type_ def gen _defConstraintName
 
 ----------------------------------------------------------------------
 
--- | Prints the part of a @CREATE TABLE@ statement about a given
--- column.
-showCreateColumn :: Column -> String
-showCreateColumn = showColumn False
-
-showAlterColumn :: Column -> String
-showAlterColumn = showColumn True
-
-showColumn :: Bool -> Column -> String
-showColumn showReferences (Column n nu t def gen _defConstraintName maxLen ref) =
+-- Foreign keys are emitted separately as named ADD CONSTRAINT statements,
+-- both when creating the table and when adding a column.
+showColumn :: Column -> String
+showColumn (Column n nu t def gen _defConstraintName maxLen _ref) =
     concat
         [ escapeF n
         , " "
@@ -1103,17 +1041,6 @@ showColumn showReferences (Column n nu t def gen _defConstraintName maxLen ref) 
                 if T.toUpper s == "NULL"
                     then ""
                     else " DEFAULT " ++ T.unpack s
-        , case ref of
-            Just cRef
-                | showReferences ->
-                    mconcat
-                        [ " REFERENCES "
-                        , escapeE (crTableName cRef)
-                        , " "
-                        , T.unpack (renderFieldCascade (crFieldCascade cRef))
-                        ]
-            _ ->
-                ""
         ]
 
 -- | Renders an 'SqlType' in MySQL's format.
@@ -1143,17 +1070,35 @@ showSqlType SqlTime _ _ = "TIME"
 showSqlType (SqlOther t) _ _ = T.unpack t
 
 -- | Render an action that must be done on the database.
-showAlterDb :: AlterDB -> (Bool, Text)
-showAlterDb (AddTable s) = (False, pack s)
-showAlterDb (AlterColumn t ac) =
-    (isUnsafe ac, pack $ showAlter t ac)
+showAlterDb :: MySQL.ConnectInfo -> AlterDB -> (Bool, Text)
+showAlterDb _ (AddTable sql) = (False, pack sql)
+showAlterDb connectInfo (AlterColumn table action) =
+    (isUnsafe action, pack $ showAlter table $ qualifyReference action)
   where
     isUnsafe Drop{} = True
     isUnsafe _ = False
-showAlterDb (AlterTable t at) = (False, pack $ showAlterTable t at)
+
+    -- MySQL resolves an unqualified REFERENCES in the source table's
+    -- database. Qualify references back to the connection's default database.
+    qualifyReference (AddReference target constraint fields keys cascade)
+        | Just _ <- qualifiedSchema table
+        , Nothing <- qualifiedSchema target
+        , not (T.null defaultDatabase) =
+            AddReference
+                target{qualifiedSchema = Just $ SchemaNameDB defaultDatabase}
+                constraint
+                fields
+                keys
+                cascade
+    qualifyReference other = other
+    defaultDatabase = databaseName connectInfo Nothing
+showAlterDb _ (AlterTable table action) = (False, pack $ showAlterTable table action)
 
 -- | Render an action that must be done on a table.
-showAlterTable :: EntityNameDB -> AlterTable -> String
+showAlterTable
+    :: QualifiedEntityName
+    -> AlterTable
+    -> String
 showAlterTable table (AddUniqueConstraint cname cols) =
     concat
         [ "ALTER TABLE "
@@ -1178,22 +1123,25 @@ showAlterTable table (DropUniqueConstraint cname) =
         ]
 
 -- | Render an action that must be done on a column.
-showAlter :: EntityNameDB -> AlterColumn -> String
-showAlter table (Change (Column n nu t def gen defConstraintName maxLen _ref)) =
+showAlter
+    :: QualifiedEntityName
+    -> AlterColumn
+    -> String
+showAlter table (Change col) =
     concat
         [ "ALTER TABLE "
         , escapeE table
         , " CHANGE "
-        , escapeF n
+        , escapeF (cName col)
         , " "
-        , showAlterColumn (Column n nu t def gen defConstraintName maxLen Nothing)
+        , showColumn col
         ]
 showAlter table (Add' col) =
     concat
         [ "ALTER TABLE "
         , escapeE table
         , " ADD COLUMN "
-        , showAlterColumn col
+        , showColumn col
         ]
 showAlter table (Drop c) =
     concat
@@ -1280,14 +1228,16 @@ showAlter table (DropReference cname) =
 escapeC :: ConstraintNameDB -> String
 escapeC = escapeWith (escapeDBName . T.unpack)
 
-escapeE :: EntityNameDB -> String
-escapeE = escapeWith (escapeDBName . T.unpack)
+escapeE :: QualifiedEntityName -> String
+escapeE = T.unpack . Util.escapeQualifiedName (T.pack . escapeDBName . T.unpack)
 
 escapeF :: FieldNameDB -> String
 escapeF = escapeWith (escapeDBName . T.unpack)
 
-escapeET :: EntityNameDB -> Text
-escapeET = escapeWith (T.pack . escapeDBName . T.unpack)
+entityIdentifier :: EntityDef -> Text
+entityIdentifier =
+    Util.escapeQualifiedName (T.pack . escapeDBName . T.unpack)
+        . getQualifiedEntityName
 
 escapeFT :: FieldNameDB -> Text
 escapeFT = escapeWith (T.pack . escapeDBName . T.unpack)
@@ -1372,74 +1322,6 @@ instance PersistConfig MySQLConf where
                                     }
                 }
 
-mockMigrate
-    :: MySQL.ConnectInfo
-    -> [EntityDef]
-    -> (Text -> IO Statement)
-    -> EntityDef
-    -> IO (Either [Text] [(Bool, Text)])
-mockMigrate _connectInfo allDefs _getter val = do
-    let
-        name = getEntityDBName val
-    let
-        (newcols, udefs, fdefs) = mysqlMkColumns allDefs val
-    let
-        udspair = map udToPair udefs
-    case () of
-        -- Nothing found, create everything
-        () -> do
-            let
-                uniques = flip concatMap udspair $ \(uname, ucols) ->
-                    [ AlterTable name $
-                        AddUniqueConstraint uname $
-                            map (findTypeAndMaxLen name) ucols
-                    ]
-            let
-                foreigns = do
-                    Column
-                        { cName = cname
-                        , cReference =
-                            Just
-                                ColumnReference
-                                    { crTableName = refTable
-                                    , crConstraintName = refConstr
-                                    , crFieldCascade = cfc
-                                    }
-                        } <-
-                        newcols
-                    return $ AlterColumn name (addReference allDefs refConstr refTable cname cfc)
-
-            let
-                foreignsAlt =
-                    map
-                        ( \fdef ->
-                            let
-                                (childfields, parentfields) = unzip (map (\((_, b), (_, d)) -> (b, d)) (foreignFields fdef))
-                             in
-                                AlterColumn
-                                    name
-                                    ( AddReference
-                                        (foreignRefTableDBName fdef)
-                                        (foreignConstraintNameDBName fdef)
-                                        childfields
-                                        parentfields
-                                        (foreignFieldCascade fdef)
-                                    )
-                        )
-                        fdefs
-
-            return $
-                Right $
-                    map showAlterDb $
-                        (addTable newcols val) : uniques ++ foreigns ++ foreignsAlt
-  where
-    findTypeAndMaxLen tblName col =
-        let
-            (col', ty) = findTypeOfColumn allDefs tblName col
-            (_, ml) = findMaxLenOfColumn allDefs tblName col
-         in
-            (col', ty, ml)
-
 -- | Mock a migration even when the database is not present.
 -- This function will mock the migration for a database even when
 -- the actual database isn't already present in the system.
@@ -1461,13 +1343,12 @@ mockMigration mig = do
                     , connInsertSql = undefined
                     , connStmtMap = smap
                     , connClose = undefined
-                    , connMigrateSql = mockMigrate undefined
+                    , connMigrateSql = migrate' MySQL.defaultConnectInfo
                     , connBegin = undefined
                     , connCommit = undefined
                     , connRollback = undefined
                     , connEscapeFieldName = T.pack . escapeDBName . T.unpack . unFieldNameDB
-                    , connEscapeTableName =
-                        T.pack . escapeDBName . T.unpack . unEntityNameDB . getEntityDBName
+                    , connEscapeTableName = entityIdentifier
                     , connEscapeRawName = T.pack . escapeDBName . T.unpack
                     , connNoLimit = undefined
                     , connRDBMS = undefined
@@ -1689,7 +1570,7 @@ mkBulkInsertQuery records fieldValues updates =
         [] -> error "The entity you're trying to insert does not have any fields."
         (field : _) -> field
     entityFieldNames = map fieldDbToText (getEntityFieldsDatabase entityDef')
-    tableName = T.pack . escapeE . getEntityDBName $ entityDef'
+    tableName = entityIdentifier entityDef'
     copyUnlessValues = map snd fieldsToMaybeCopy
     recordValues = concatMap (map toPersistValue . toPersistFields) records
     recordPlaceholders =
@@ -1746,7 +1627,7 @@ putManySql' (filter isFieldNotGenerated -> fields) ent n = q
     fieldDbToText = (T.pack . escapeF) . fieldDB
     mkAssignment f = T.concat [f, "=VALUES(", f, ")"]
 
-    table = (T.pack . escapeE) . getEntityDBName $ ent
+    table = entityIdentifier ent
     columns = Util.commaSeparated $ map fieldDbToText fields
     placeholders = map (const "?") fields
     updates = map (mkAssignment . fieldDbToText) fields

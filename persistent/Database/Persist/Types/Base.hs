@@ -137,6 +137,10 @@ data EntityDef = EntityDef
     -- ^ The name of the entity as Haskell understands it.
     , entityDB :: !EntityNameDB
     -- ^ The name of the database table corresponding to the entity.
+    , entitySchema :: !(Maybe SchemaNameDB)
+    -- ^ The optional schema specified by the model's @schema=@ attribute.
+    --
+    -- @since 2.19.0.0
     , entityId :: !EntityIdDef
     -- ^ The entity's primary key or identifier.
     , entityAttrs :: ![Attr]
@@ -568,6 +572,13 @@ type ForeignFieldDef = (FieldNameHS, FieldNameDB)
 data ForeignDef = ForeignDef
     { foreignRefTableHaskell :: !EntityNameHS
     , foreignRefTableDBName :: !EntityNameDB
+    , foreignRefSchemaDBName :: !(Maybe SchemaNameDB)
+    -- ^ Schema of the referenced table, which can be the current table.
+    -- Parsing initially sets this to 'Nothing'. When 'Database.Persist.TH.mkPersist'
+    -- resolves the target entity it copies that entity's schema here. An
+    -- unqualified target keeps 'Nothing' even when the source has a schema.
+    --
+    -- @since 2.19.0.0
     , foreignConstraintNameHaskell :: !ConstraintNameHS
     , foreignConstraintNameDBName :: !ConstraintNameDB
     , foreignFieldCascade :: !FieldCascade

@@ -57,6 +57,7 @@ module Database.Persist.Sqlite
     , createRawSqlitePoolFromInfo_
     , withRawSqlitePoolInfo
     , withRawSqlitePoolInfo_
+    , attachDatabaseFile
     ) where
 
 import Control.Concurrent (threadDelay)
@@ -327,7 +328,7 @@ wrapConnectionInfo connInfo conn logFunc = do
                             , connCommit = helper "COMMIT"
                             , connRollback = ignoreExceptions . helper "ROLLBACK"
                             , connEscapeFieldName = escape . unFieldNameDB
-                            , connEscapeTableName = escape . unEntityNameDB . getEntityDBName
+                            , connEscapeTableName = entityIdentifier
                             , connEscapeRawName = escape
                             , connNoLimit = "LIMIT -1"
                             , connRDBMS = "sqlite"
@@ -396,7 +397,7 @@ insertSql' ent vals =
             sql =
                 T.concat
                     [ "INSERT INTO "
-                    , escapeE $ getEntityDBName ent
+                    , entityIdentifier ent
                     , "("
                     , T.intercalate "," $ map (escapeF . fieldDB) cols
                     , ") VALUES("
@@ -411,13 +412,13 @@ insertSql' ent vals =
                     [ "SELECT "
                     , escapeF $ fieldDB fd
                     , " FROM "
-                    , escapeE $ getEntityDBName ent
+                    , entityIdentifier ent
                     , " WHERE _ROWID_=last_insert_rowid()"
                     ]
             ins =
                 T.concat
                     [ "INSERT INTO "
-                    , escapeE $ getEntityDBName ent
+                    , entityIdentifier ent
                     , if null cols
                         then " VALUES(null)"
                         else
@@ -486,31 +487,47 @@ migrate'
     -> (Text -> IO Statement)
     -> EntityDef
     -> IO (Either [Text] CautiousMigration)
-migrate' allDefs getter val = do
-    let
-        (cols, uniqs, fdefs) = sqliteMkColumns allDefs val
-    let
-        newSql =
-            mkCreateTable
-                False
-                def
-                (filter (not . safeToRemove val . cName) cols, uniqs, fdefs)
-    stmt <- getter "SELECT sql FROM sqlite_master WHERE type='table' AND name=?"
-    oldSql' <-
-        with
-            (stmtQuery stmt [PersistText $ unEntityNameDB table])
-            (\src -> runConduit $ src .| go)
-    case oldSql' of
-        Nothing -> return $ Right [(False, newSql)]
-        Just oldSql -> do
-            if oldSql == newSql
-                then return $ Right []
-                else do
-                    sql <- getCopyTable allDefs getter val
-                    return $ Right sql
+migrate' allDefs getter def
+    | not (null invalidReferences) = pure $ Left invalidReferences
+    | otherwise = do
+        stmt <-
+            getter $ "SELECT sql FROM " <> sqliteMaster <> " WHERE type='table' AND name=?"
+        oldSql <-
+            with
+                (stmtQuery stmt [PersistText $ unEntityNameDB table])
+                (\src -> runConduit $ src .| go)
+        case oldSql of
+            Nothing -> pure $ Right [(False, mkCreateTable False def tableDef)]
+            -- SQLite removes the database qualifier from the stored CREATE statement.
+            Just sql
+                | sql == mkCreateTable False (setEntitySchema Nothing def) tableDef ->
+                    pure $ Right []
+                | otherwise -> Right <$> getCopyTable allDefs getter def
   where
-    def = val
     table = getEntityDBName def
+    schema = getEntitySchema def
+    (cols, uniqs, fdefs) = sqliteMkColumns allDefs def
+    keptCols = filter (not . safeToRemove def . cName) cols
+    tableDef = (keptCols, uniqs, fdefs)
+
+    -- Each attached database has its own sqlite_master catalog.
+    sqliteMaster = maybe "" (\s -> escapeS s <> ".") schema <> "sqlite_master"
+
+    -- SQLite resolves REFERENCES within the containing database and disallows
+    -- qualifiers there. Validate both implicit and explicit keys before emitting
+    -- unqualified references, or we could silently point at a different table.
+    database = fromMaybe (SchemaNameDB "main")
+    targets =
+        mapMaybe (fmap columnReferenceTarget . cReference) keptCols
+            <> map foreignDefTarget fdefs
+    invalidReferences =
+        [ "SQLite does not support cross-database foreign keys from "
+            <> entityIdentifier def
+            <> " to "
+            <> Util.escapeQualifiedName escape target
+        | target <- targets
+        , database (qualifiedSchema target) /= database schema
+        ]
     go = do
         x <- CL.head
         case x of
@@ -545,7 +562,7 @@ mockMigration mig = do
                         , connCommit = helper "COMMIT"
                         , connRollback = ignoreExceptions . helper "ROLLBACK"
                         , connEscapeFieldName = escape . unFieldNameDB
-                        , connEscapeTableName = escape . unEntityNameDB . getEntityDBName
+                        , connEscapeTableName = entityIdentifier
                         , connEscapeRawName = escape
                         , connNoLimit = "LIMIT -1"
                         , connRDBMS = "sqlite"
@@ -584,7 +601,7 @@ getCopyTable
     -> EntityDef
     -> IO [(Bool, Text)]
 getCopyTable allDefs getter def = do
-    stmt <- getter $ T.concat ["PRAGMA table_info(", escapeE table, ")"]
+    stmt <- getter $ T.concat ["PRAGMA ", tableInfo, "(", escapeE table, ")"]
     oldCols' <- with (stmtQuery stmt []) (\src -> runConduit $ src .| getCols)
     let
         oldCols = map FieldNameDB oldCols'
@@ -601,6 +618,9 @@ getCopyTable allDefs getter def = do
         , (False, dropTmp)
         ]
   where
+    tableInfo = case schema of
+        Nothing -> "table_info"
+        Just schema' -> escapeS schema' <> ".table_info"
     getCols = do
         x <- CL.head
         case x of
@@ -610,32 +630,43 @@ getCopyTable allDefs getter def = do
                 return $ name : names
             Just y -> error $ "Invalid result from PRAGMA table_info: " ++ show y
     table = getEntityDBName def
-    tableTmp = EntityNameDB $ unEntityNameDB table <> "_backup"
+    schema = getEntitySchema def
+    tableIdentifier = entityIdentifier def
+    -- This scratch table lives in SQLite's shared temp database. Include
+    -- the source database in its name to distinguish same-named tables.
+    tableTmp =
+        EntityNameDB $
+            maybe "" ((<> "_") . unSchemaNameDB) schema <> unEntityNameDB table <> "_backup"
+    tableTmpIdentifier = escapeE tableTmp
     (cols, uniqs, fdef) = sqliteMkColumns allDefs def
     cols' = filter (not . safeToRemove def . cName) cols
     newSql = mkCreateTable False def (cols', uniqs, fdef)
-    tmpSql = mkCreateTable True (setEntityDBName tableTmp def) (cols', uniqs, [])
-    dropTmp = "DROP TABLE " <> escapeE tableTmp
-    dropOld = "DROP TABLE " <> escapeE table
+    tmpSql =
+        mkCreateTable
+            True
+            (setEntitySchema Nothing $ setEntityDBName tableTmp def)
+            (cols', uniqs, [])
+    dropTmp = "DROP TABLE " <> tableTmpIdentifier
+    dropOld = "DROP TABLE " <> tableIdentifier
     copyToTemp common =
         T.concat
             [ "INSERT INTO "
-            , escapeE tableTmp
+            , tableTmpIdentifier
             , "("
             , T.intercalate "," $ map escapeF common
             , ") SELECT "
             , T.intercalate "," $ map escapeF common
             , " FROM "
-            , escapeE table
+            , tableIdentifier
             ]
     copyToFinal newCols =
         T.concat
             [ "INSERT INTO "
-            , escapeE table
+            , tableIdentifier
             , " SELECT "
             , T.intercalate "," $ map escapeF newCols
             , " FROM "
-            , escapeE tableTmp
+            , tableTmpIdentifier
             ]
 
 mkCreateTable
@@ -647,7 +678,7 @@ mkCreateTable isTemp entity (cols, uniqs, fdefs) =
         [ "CREATE"
         , if isTemp then " TEMP" else ""
         , " TABLE "
-        , escapeE $ getEntityDBName entity
+        , entityIdentifier entity
         , "("
         ]
 
@@ -756,6 +787,9 @@ escapeC = escapeWith escape
 escapeE :: EntityNameDB -> Text
 escapeE = escapeWith escape
 
+escapeS :: SchemaNameDB -> Text
+escapeS = escapeWith escape
+
 escapeF :: FieldNameDB -> Text
 escapeF = escapeWith escape
 
@@ -766,6 +800,9 @@ escape s =
     q = T.singleton '"'
     go '"' = "\"\""
     go c = T.singleton c
+
+entityIdentifier :: EntityDef -> Text
+entityIdentifier = Util.escapeQualifiedName escape . getQualifiedEntityName
 
 putManySql :: EntityDef -> Int -> Text
 putManySql ent n = putManySql' conflictColumns (toList fields) ent n
@@ -786,7 +823,6 @@ putManySql' conflictColumns fields ent n = q
     fieldDbToText = escapeF . fieldDB
     mkAssignment f = T.concat [f, "=EXCLUDED.", f]
 
-    table = escapeE . getEntityDBName $ ent
     columns = Util.commaSeparated $ map fieldDbToText fields
     placeholders = map (const "?") fields
     updates = map (mkAssignment . fieldDbToText) fields
@@ -794,7 +830,7 @@ putManySql' conflictColumns fields ent n = q
     q =
         T.concat
             [ "INSERT INTO "
-            , table
+            , entityIdentifier ent
             , Util.parenWrapped columns
             , " VALUES "
             , Util.commaSeparated
@@ -911,6 +947,10 @@ instance FromJSON SqliteConnectionInfo where
 data ForeignKeyViolation = ForeignKeyViolation
     { foreignKeyTable :: Text
     -- ^ The table of the violated constraint
+    , foreignKeySchema :: Maybe SchemaNameDB
+    -- ^ The attached database, or @Nothing@ for the main database.
+    --
+    -- @since 2.14.0.0
     , foreignKeyColumn :: Text
     -- ^ The column of the violated constraint
     , foreignKeyRowId :: Int64
@@ -918,7 +958,7 @@ data ForeignKeyViolation = ForeignKeyViolation
     }
     deriving (Eq, Ord, Show)
 
--- | Outputs all (if any) the violated foreign key constraints in the database.
+-- | Report foreign key violations in the main and attached databases.
 --
 -- The main use is to validate that no foreign key constraints were
 -- broken/corrupted by anyone operating on the database with foreign keys
@@ -931,13 +971,19 @@ checkForeignKeys
 checkForeignKeys = rawQuery query [] .| C.mapM parse
   where
     parse l = case l of
-        [PersistInt64 rowid, PersistText table, PersistText column] ->
-            return
-                ForeignKeyViolation
-                    { foreignKeyTable = table
-                    , foreignKeyColumn = column
-                    , foreignKeyRowId = rowid
-                    }
+        [ PersistInt64 rowid
+            , PersistText table
+            , PersistText schema
+            , PersistText column
+            ] ->
+                return
+                    ForeignKeyViolation
+                        { foreignKeyTable = table
+                        , foreignKeySchema =
+                            if schema == "main" then Nothing else Just (SchemaNameDB schema)
+                        , foreignKeyColumn = column
+                        , foreignKeyRowId = rowid
+                        }
         _ ->
             liftIO . E.throwIO . PersistMarshalError $
                 mconcat
@@ -945,11 +991,15 @@ checkForeignKeys = rawQuery query [] .| C.mapM parse
 
     query =
         T.unlines
-            [ "SELECT origin.rowid, origin.\"table\", group_concat(foreignkeys.\"from\")"
-            , "FROM pragma_foreign_key_check() AS origin"
-            , "INNER JOIN pragma_foreign_key_list(origin.\"table\") AS foreignkeys"
-            , "ON origin.fkid = foreignkeys.id AND origin.parent = foreignkeys.\"table\""
-            , "GROUP BY origin.rowid"
+            [ "SELECT origin.rowid, origin.\"table\", databases.name, group_concat(foreignkeys.\"from\")"
+            , "FROM pragma_database_list() as databases"
+            , -- CROSS JOIN keeps the database list first. With an ordinary join
+              -- SQLite 3.43 can run the pragma before it has a database name.
+              -- A NULL table argument checks every table in the given database.
+              "CROSS JOIN pragma_foreign_key_check(null, databases.name) AS origin"
+            , "CROSS JOIN pragma_foreign_key_list(origin.\"table\", databases.name) AS foreignkeys"
+            , "WHERE origin.fkid = foreignkeys.id AND origin.parent = foreignkeys.\"table\""
+            , "GROUP BY databases.name, origin.\"table\", origin.rowid, origin.fkid"
             ]
 
 -- | Like `withSqliteConnInfo`, but exposes the internal `Sqlite.Connection`.
@@ -1143,3 +1193,14 @@ instance (PersistUniqueWrite b) => PersistUniqueWrite (RawSqlite b) where
 
 makeLenses ''RawSqlite
 makeLenses ''SqliteConnectionInfo
+
+-- | Attach a SQLite database file (or @:memory:@) under the name used in
+-- @schema=@. Attachments belong to a single connection. When using a pool,
+-- attach the database on each connection before running migrations or queries.
+--
+-- @since 2.14.0.0
+attachDatabaseFile :: (MonadIO m) => Text -> SchemaNameDB -> SqlPersistT m ()
+attachDatabaseFile fileName (SchemaNameDB schemaName) =
+    rawExecute
+        "ATTACH DATABASE ? AS ?"
+        [PersistText fileName, PersistText schemaName]

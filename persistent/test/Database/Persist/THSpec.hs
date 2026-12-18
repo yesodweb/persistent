@@ -90,7 +90,7 @@ share
     ]
     [persistUpperCase|
 
-Person json
+Person json schema=some_schema
     name Text
     age Int Maybe
     foo Foo
@@ -401,6 +401,7 @@ spec = describe "THSpec" $ do
                         , entityExtra = mempty
                         , entitySum = False
                         , entityComments = Nothing
+                        , entitySchema = Nothing
                         , -- We cannot test this is a precise value without
                           -- being really fragile, but we have another test to
                           -- verify the line is in range.
@@ -551,6 +552,13 @@ spec = describe "THSpec" $ do
             let
                 proxy = Proxy :: (SafeToInsert CustomIdName) => Proxy CustomIdName
             proxy `shouldBe` Proxy
+    describe "Entity Schema" $ do
+        let
+            personDef =
+                entityDef (Proxy :: Proxy Person)
+        it "reads the entity schema" $ do
+            (entitySchema personDef)
+                `shouldBe` (Just $ SchemaNameDB "some_schema")
 
 (&) :: a -> (a -> b) -> b
 x & f = f x

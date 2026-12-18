@@ -46,9 +46,13 @@ data Column = Column
 -- @since 2.11.0.0
 data ColumnReference = ColumnReference
     { crTableName :: !EntityNameDB
-    -- ^ The table name that the
+    -- ^ The referenced table, which can be the table defining this key.
     --
     -- @since 2.11.0.0
+    , crSchemaName :: !(Maybe SchemaNameDB)
+    -- ^ Schema of the referenced table, if explicitly qualified.
+    --
+    -- @since 2.19.0.0
     , crConstraintName :: !ConstraintNameDB
     -- ^ The name of the foreign key constraint.
     --
@@ -60,6 +64,18 @@ data ColumnReference = ColumnReference
     -- @since 2.11.0.0
     }
     deriving (Eq, Ord, Show)
+
+-- | The referenced table, including its schema when specified.
+--
+-- @since 2.19.0.0
+columnReferenceTarget :: ColumnReference -> QualifiedEntityName
+columnReferenceTarget ref = QualifiedEntityName (crSchemaName ref) (crTableName ref)
+
+-- | The target of an explicit @Foreign@ declaration.
+--
+-- @since 2.19.0.0
+foreignDefTarget :: ForeignDef -> QualifiedEntityName
+foreignDefTarget ref = QualifiedEntityName (foreignRefSchemaDBName ref) (foreignRefTableDBName ref)
 
 data PersistentSqlException
     = StatementAlreadyFinalized Text

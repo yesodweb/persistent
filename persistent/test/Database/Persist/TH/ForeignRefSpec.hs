@@ -49,7 +49,7 @@ mkPersist
     sqlSettings
     [persistLowerCase|
 
-HasCustomName sql=custom_name
+HasCustomName sql=custom_name schema=adult
     name Text
 
 ForeignTarget
@@ -89,7 +89,7 @@ ChildImplicitNoAction
     name Text
     parent ParentImplicitId OnDeleteNoAction OnUpdateNoAction
 
-ParentExplicit
+ParentExplicit schema=adult
     name Text
     Primary name
 
@@ -112,6 +112,8 @@ spec = describe "ForeignRefSpec" $ do
         let
             edef =
                 entityDef $ Proxy @HasCustomName
+        it "reads schema= after sql=" $ do
+            getEntitySchema edef `shouldBe` Just (SchemaNameDB "adult")
         it "should have a custom db name" $ do
             entityDB edef
                 `shouldBe` EntityNameDB "custom_name"
@@ -300,3 +302,12 @@ spec = describe "ForeignRefSpec" $ do
                             , "got: "
                             , show as
                             ]
+
+    it "resolves the schema and table name of an explicit foreign key" $ do
+        let
+            child = entityDef $ Proxy @ChildExplicit
+        map foreignDefTarget (getEntityForeignDefs child)
+            `shouldBe` [ QualifiedEntityName
+                            (Just $ SchemaNameDB "adult")
+                            (EntityNameDB "parent_explicit")
+                       ]

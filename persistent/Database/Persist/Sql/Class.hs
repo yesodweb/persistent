@@ -35,6 +35,7 @@ import Text.Blaze.Html (Html)
 
 import Database.Persist
 import Database.Persist.Sql.Types
+import Database.Persist.Sql.Util (escapeQualifiedName)
 
 -- | Class for data types that may be retrived from a 'rawSql'
 -- query.
@@ -81,7 +82,7 @@ instance
                 fmap fieldDB $
                     keyAndEntityFields entDef
         name =
-            escapeWith escape (getEntityDBName entDef)
+            escapeQualifiedName escape (getQualifiedEntityName entDef)
         entDef =
             entityDef (Nothing :: Maybe record)
     rawSqlColCountReason a =

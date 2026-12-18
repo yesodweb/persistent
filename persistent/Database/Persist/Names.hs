@@ -54,6 +54,26 @@ newtype EntityNameDB = EntityNameDB {unEntityNameDB :: Text}
 instance DatabaseName EntityNameDB where
     escapeWith f (EntityNameDB n) = f n
 
+-- | A PostgreSQL schema, a MySQL database, or the name of an attached SQLite database.
+--
+-- @since 2.19.0.0
+newtype SchemaNameDB = SchemaNameDB {unSchemaNameDB :: Text}
+    deriving (Show, Eq, Read, Ord, Lift)
+
+-- | @since 2.19.0.0
+instance DatabaseName SchemaNameDB where
+    escapeWith f (SchemaNameDB n) = f n
+
+-- | A table and its optional schema. Keep the two identifiers separate so that
+-- each can be quoted independently, including names containing dots.
+--
+-- @since 2.19.0.0
+data QualifiedEntityName = QualifiedEntityName
+    { qualifiedSchema :: !(Maybe SchemaNameDB)
+    , qualifiedTable :: !EntityNameDB
+    }
+    deriving (Show, Eq, Read, Ord, Lift)
+
 -- | A 'ConstraintNameDB' represents the datastore-side name that @persistent@
 -- will use for a constraint.
 --

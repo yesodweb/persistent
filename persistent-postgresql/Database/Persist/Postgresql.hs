@@ -521,7 +521,7 @@ createBackend logFunc serverVersion smap conn =
                                 , connCommit = const $ PG.commit conn
                                 , connRollback = const $ PG.rollback conn
                                 , connEscapeFieldName = escapeF
-                                , connEscapeTableName = escapeE . getEntityDBName
+                                , connEscapeTableName = entityIdentifier
                                 , connEscapeRawName = escape
                                 , connNoLimit = "LIMIT ALL"
                                 , connRDBMS = "postgresql"
@@ -553,7 +553,7 @@ insertSql' ent vals =
     sql =
         T.concat
             [ "INSERT INTO "
-            , escapeE $ getEntityDBName ent
+            , entityIdentifier ent
             , if null (getEntityFields ent)
                 then " DEFAULT VALUES"
                 else
@@ -570,7 +570,7 @@ upsertSql' :: EntityDef -> NonEmpty (FieldNameHS, FieldNameDB) -> Text -> Text
 upsertSql' ent uniqs updateVal =
     T.concat
         [ "INSERT INTO "
-        , escapeE (getEntityDBName ent)
+        , entityIdentifier ent
         , "("
         , T.intercalate "," fieldNames
         , ") VALUES ("
@@ -589,7 +589,7 @@ upsertSql' ent uniqs updateVal =
     wher = T.intercalate " AND " $ map (singleClause . snd) $ NEL.toList uniqs
 
     singleClause :: FieldNameDB -> Text
-    singleClause field = escapeE (getEntityDBName ent) <> "." <> (escapeF field) <> " =?"
+    singleClause field = entityIdentifier ent <> "." <> (escapeF field) <> " =?"
 
 -- | SQL for inserting multiple rows at once and returning their primary keys.
 insertManySql' :: EntityDef -> [[PersistValue]] -> InsertSqlResult
@@ -600,7 +600,7 @@ insertManySql' ent valss =
     sql =
         T.concat
             [ "INSERT INTO "
-            , escapeE (getEntityDBName ent)
+            , entityIdentifier ent
             , "("
             , T.intercalate "," fieldNames
             , ") VALUES ("
@@ -695,7 +695,10 @@ migrate' overrides allDefs getter entity =
 -- | Get the SQL string for the table that a PersistEntity represents.
 -- Useful for raw SQL queries.
 tableName :: (PersistEntity record) => record -> Text
-tableName = escapeE . tableDBName
+tableName = entityIdentifier . entityDef . Just
+
+entityIdentifier :: EntityDef -> Text
+entityIdentifier = Util.escapeQualifiedName escape . getQualifiedEntityName
 
 -- | Get the SQL string for the field that an EntityField represents.
 -- Useful for raw SQL queries.
@@ -861,7 +864,7 @@ mockMigration mig = do
                     , connCommit = undefined
                     , connRollback = undefined
                     , connEscapeFieldName = escapeF
-                    , connEscapeTableName = escapeE . getEntityDBName
+                    , connEscapeTableName = entityIdentifier
                     , connEscapeRawName = escape
                     , connNoLimit = undefined
                     , connRDBMS = undefined
@@ -1146,7 +1149,7 @@ mkBulkUpsertQuery records conn fieldValues updates filters uniqDef =
         [] -> error "The entity you're trying to insert does not have any fields."
         (field : _) -> field
     entityFieldNames = map fieldDbToText (getEntityFields entityDef')
-    nameOfTable = escapeE . getEntityDBName $ entityDef'
+    nameOfTable = entityIdentifier entityDef'
     copyUnlessValues = map snd fieldsToMaybeCopy
     recordValues = concatMap (map toPersistValue . toPersistFields) records
     recordPlaceholders =
@@ -1213,7 +1216,7 @@ putManySql' conflictColumns (filter isFieldNotGenerated -> fields) ent n = q
     fieldDbToText = escapeF . fieldDB
     mkAssignment f = T.concat [f, "=EXCLUDED.", f]
 
-    table = escapeE . getEntityDBName $ ent
+    table = entityIdentifier ent
     columns = Util.commaSeparated $ map fieldDbToText fields
     placeholders = map (const "?") fields
     updates = map (mkAssignment . fieldDbToText) fields

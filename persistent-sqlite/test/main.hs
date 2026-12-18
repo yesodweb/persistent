@@ -44,6 +44,7 @@ import qualified RawSqlTest
 import qualified ReadWriteTest
 import qualified Recursive
 import qualified RenameTest
+import qualified SchemaTest
 import qualified SumTypeTest
 import qualified TransactionLevelTest
 import qualified TypeLitFieldDefsTest
@@ -161,6 +162,9 @@ main = do
     handle (\(_ :: IOException) -> return ()) $
         removeFile $
             fromText sqlite_database_file
+    handle (\(_ :: IOException) -> return ()) $
+        removeFile $
+            fromText sqlite_foo_database_file
 
     runConn $ do
         mapM_
@@ -187,6 +191,7 @@ main = do
             , MigrationColumnLengthTest.migration
             , TransactionLevelTest.migration
             , LongIdentifierTest.migration
+            , SchemaTest.migration
             ]
         PersistentTest.cleanDB
         ForeignKey.cleanDB
@@ -257,6 +262,53 @@ main = do
         MigrationTest.specsWith db
         LongIdentifierTest.specsWith db
         GeneratedColumnTestSQL.specsWith db
+        SchemaTest.specsWith db
+        describe "attached databases" $ do
+            it "binds the file and database names as data" $ asIO $ runSqlite ":memory:" $ do
+                attachDatabaseFile ":memory:" (SchemaNameDB "a'b\"c")
+                rawExecute "CREATE TABLE \"a'b\"\"c\".sample (value INTEGER)" []
+                rawExecute "INSERT INTO \"a'b\"\"c\".sample VALUES (1)" []
+                result <- rawSql "SELECT value FROM \"a'b\"\"c\".sample" []
+                liftIO $ result @?= [Single (1 :: Int)]
+            it "rebuilds only the attached table when a column is added" $ asIO $ runSqlite ":memory:" $ do
+                let
+                    schema = SchemaNameDB "data.v1"
+                    inSchema = setEntitySchema (Just schema)
+                    original = inSchema $ entityDef (Nothing :: Maybe Simple)
+                    updated = inSchema $ entityDef (Nothing :: Maybe Simple2)
+                attachDatabaseFile ":memory:" schema
+                rawExecute "CREATE TABLE simple (other INTEGER)" []
+                rawExecute "INSERT INTO simple VALUES (42)" []
+                void $ runMigrationSilent $ migrate [original] original
+                rawExecute "INSERT INTO \"data.v1\".simple (text) VALUES ('kept')" []
+                void $ runMigrationSilent $ migrate [updated] updated
+                again <- getMigration $ migrate [updated] updated
+                attached <- rawSql "SELECT text, int FROM \"data.v1\".simple" []
+                originalRows <- rawSql "SELECT other FROM simple" []
+                liftIO $ again @?= []
+                liftIO $ attached @?= [(Single ("kept" :: Text), Single (0 :: Int))]
+                liftIO $ originalRows @?= [Single (42 :: Int)]
+            it "rejects implicit and explicit cross-database foreign keys" $ db $ do
+                result <- parseMigration SchemaTest.crossSchemaMigration
+                case result of
+                    Left errors -> liftIO $ do
+                        length errors @?= 3
+                        forM_ errors $ \msg ->
+                            msg `shouldSatisfy` T.isInfixOf "cross-database foreign keys"
+                    Right sql -> liftIO $ expectationFailure $ "Unexpected migration " <> show sql
+            it "separates foreign key violations with the same rowid" $ asIO $ do
+                let
+                    connInfo = Lens.set fkEnabled False $ mkSqliteConnectionInfo ":memory:"
+                runSqliteInfo connInfo $ do
+                    attachDatabaseFile ":memory:" (SchemaNameDB "other")
+                    forM_ ["main", "other"] $ \schema -> do
+                        rawExecute ("CREATE TABLE " <> schema <> ".p (id INTEGER PRIMARY KEY)") []
+                        rawExecute ("CREATE TABLE " <> schema <> ".c (parent INTEGER REFERENCES p)") []
+                        rawExecute ("INSERT INTO " <> schema <> ".c VALUES (1)") []
+                    violations <- runConduit (checkForeignKeys .| CL.consume)
+                    liftIO $
+                        map foreignKeySchema violations
+                            `shouldMatchList` [Nothing, Just $ SchemaNameDB "other"]
 
         it "issue #328" $ asIO $ runSqliteInfo (mkSqliteConnectionInfo ":memory:") $ do
             void $ runMigrationSilent migrateAll

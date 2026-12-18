@@ -1,7 +1,8 @@
 {-# LANGUAGE ScopedTypeVariables #-}
 
 module Database.Persist.Sql.Util
-    ( parseEntityValues
+    ( escapeQualifiedName
+    , parseEntityValues
     , keyAndEntityColumnNames
     , entityColumnCount
     , isIdField
@@ -29,7 +30,8 @@ import Data.Text (Text, pack)
 import qualified Data.Text as T
 
 import Database.Persist
-    ( Entity (Entity)
+    ( DatabaseName (..)
+    , Entity (Entity)
     , EntityDef
     , EntityField
     , FieldDef (..)
@@ -38,6 +40,7 @@ import Database.Persist
     , PersistEntity (..)
     , PersistUpdate (..)
     , PersistValue (..)
+    , QualifiedEntityName (..)
     , Update (..)
     , compositeFields
     , entityPrimary
@@ -53,6 +56,13 @@ import Database.Persist
     )
 
 import Database.Persist.SqlBackend.Internal (SqlBackend (..))
+
+-- | Quote each part of a table name with the backend's identifier escaper.
+--
+-- @since 2.19.0.0
+escapeQualifiedName :: (Text -> Text) -> QualifiedEntityName -> Text
+escapeQualifiedName escape (QualifiedEntityName schema table) =
+    maybe "" (\s -> escapeWith escape s <> ".") schema <> escapeWith escape table
 
 keyAndEntityColumnNames :: EntityDef -> SqlBackend -> NonEmpty Text
 keyAndEntityColumnNames ent conn =

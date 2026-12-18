@@ -1,5 +1,11 @@
 # Changelog for persistent-postgresql
 
+# 2.15.0.0
+
+* [#1561](https://github.com/yesodweb/persistent/pull/1561)
+  * Support `schema=` in PostgreSQL queries and migrations.
+  * Use `QualifiedEntityName` in the structured migration API and schema state.
+
 # 2.14.3.0
 
 * [#1616](https://github.com/yesodweb/persistent/pull/1616)

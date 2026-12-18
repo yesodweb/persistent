@@ -1,5 +1,12 @@
 # Changelog for persistent
 
+# 2.19.0.0
+
+* [#1561](https://github.com/yesodweb/persistent/pull/1561)
+  * Add the `schema=` model attribute and `getQualifiedEntityName`.
+    `EntityDef` now records the optional schema. `ColumnReference` and
+    `ForeignDef` include the schema of the referenced table.
+
 # 2.18.1.0
 * [#1616](https://github.com/yesodweb/persistent/pull/1616)
   * Allow overriding the default cascade option for foreign keys. 
