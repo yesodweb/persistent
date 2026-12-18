@@ -90,10 +90,13 @@ jobs:
         with:
           ghc-version: ${{ matrix.ghc }}
           cabal-version: ${{ matrix.cabal }}
+          cabal-update: false
       - name: Freeze dependencies
         id: plan
         run: |
-          cabal freeze ${{ env.CABAL_FLAGS }}
+          # Updating the index doesn't need to clone the project's MySQL dependency.
+          .github/retry-download.sh cabal update --ignore-project
+          .github/retry-download.sh cabal freeze ${{ env.CABAL_FLAGS }}
           cat cabal.project.freeze
           # A new index timestamp alone doesn't change the resolved dependencies.
           echo "hash=$(sed '/^index-state:/d' cabal.project.freeze | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -105,6 +108,8 @@ jobs:
           key: ${{ runner.os }}-${{ runner.arch }}-${{ steps.haskell.outputs.ghc-version }}-${{ steps.haskell.outputs.cabal-version }}-${{ steps.plan.outputs.hash }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-${{ steps.haskell.outputs.ghc-version }}-${{ steps.haskell.outputs.cabal-version }}-
+      - name: Download dependencies
+        run: .github/retry-download.sh cabal build all ${{ env.CABAL_FLAGS }} --only-download
       - run: cabal build all ${{ env.CABAL_FLAGS }}
 
       # Start MongoDB after the memory-intensive build. The tests connect only once.
