@@ -182,9 +182,8 @@ runStmt getStmt sql values process = do
             (\src -> runConduit $ src .| CL.map process .| CL.consume)
     pure results
 
--- | Check for the existence of each of the input tables. The keys in the
--- returned Map are exactly the entity names in the argument; True means the
--- table exists.
+-- | Check each table in the schema where an unqualified CREATE TABLE would
+-- create it. Tables later in the search path must not suppress creation.
 getTableExistence
     :: (Text -> IO Statement)
     -> [EntityNameDB]
@@ -411,10 +410,6 @@ getConstraints getStmt entityNames = do
             , "AND c.table_catalog=k.table_catalog "
             , "AND c.table_schema=current_schema() "
             , "AND c.table_schema=k.table_schema "
-            , "AND c.constraint_catalog=current_database() "
-            , "AND c.constraint_catalog=k.constraint_catalog "
-            , "AND c.constraint_schema=current_schema() "
-            , "AND c.constraint_schema=k.constraint_schema "
             , "AND c.table_name=ANY (?) "
             , "AND c.table_name=k.table_name "
             , "AND c.constraint_name=k.constraint_name "

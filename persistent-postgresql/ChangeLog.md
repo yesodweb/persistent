@@ -1,5 +1,12 @@
 # Changelog for persistent-postgresql
 
+# 2.14.3.2
+
+* [#1046](https://github.com/yesodweb/persistent/pull/1046)
+  * Fix migrations that failed to create a table in the current schema when
+    a table with the same name existed in another schema.
+    Fixes [#661](https://github.com/yesodweb/persistent/issues/661).
+
 # 2.14.3.1
 
 * [#1645](https://github.com/yesodweb/persistent/pull/1645)
