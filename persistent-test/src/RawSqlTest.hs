@@ -25,6 +25,36 @@ specsWith runDb = describe "rawSql" $ do
         ret <- rawSql "SELECT ?-?" [PersistInt64 5, PersistInt64 3]
         liftIO $ ret @?= [Single (2 :: Int)]
 
+    it "keeps question marks in string literals separate from parameters" $ runDb $ do
+        ret <- rawSql "SELECT 'isn''t it?', ?, '?'" [PersistInt64 42]
+        ret
+            @== [(Single ("isn't it?" :: Text), Single (42 :: Int), Single ("?" :: Text))]
+
+    it "keeps question marks in rawQuery string literals" $ runDb $ do
+        rows <- C.runConduitRes $ rawQuery "SELECT 'hello?'" [] C..| CL.consume
+        rows @== [[PersistText "hello?"]]
+
+    it "ignores quoted question marks before an entity placeholder" $ runDb $ do
+        person <- insertEntity $ Person "Zacarias" 93 Nothing
+        table <- getTableName (entityVal person)
+        ret <- rawSql ("SELECT '??', ?? FROM " <> table) []
+        -- postgresql-simple has always treated ?? as an escaped ?.
+        backend <- getRDBMS
+        let
+            literal = if backend == "postgresql" then "?" else "??"
+        ret @== [(Single (literal :: Text), person)]
+
+    it "keeps question marks in rawExecute string literals" $ runDb $ do
+        let
+            person = Person "Who's there?" 34 Nothing :: Person
+        key <- insert person
+        table <- getTableName person
+        name <- getFieldName PersonName
+        rawExecute
+            ("UPDATE " <> table <> " SET " <> name <> " = 'who?' WHERE " <> name <> " = ?")
+            [PersistText (personName person)]
+        get key >>= (@== Just person{personName = "who?"})
+
     it "NULL" $ runDb $ do
         ret <- rawSql "SELECT NULL" []
         liftIO $ ret @?= [Nothing :: Maybe (Single Int)]

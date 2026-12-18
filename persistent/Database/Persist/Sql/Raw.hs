@@ -15,6 +15,7 @@ import qualified Data.Text as T
 
 import Database.Persist
 import Database.Persist.Sql.Class
+import Database.Persist.Sql.Raw.Internal (substituteEntityPlaceholders)
 import Database.Persist.Sql.Types
 import Database.Persist.Sql.Types.Internal
 import Database.Persist.SqlBackend.Internal.StatementCache
@@ -137,6 +138,12 @@ getStmtConn conn sql = do
 -- You may want to use 'toPersistValue' to help you constructing
 -- the placeholder values.
 --
+-- Question marks in SQL string literals do not consume placeholders.
+-- For example, @SELECT 'who?', ?? FROM person WHERE name = ?@
+-- selects a literal string and an entity, and takes one parameter.
+-- The PostgreSQL backend also accepts @??@ as an escape for a single
+-- question mark inside a string.
+--
 -- Since you're giving a raw SQL statement, you don't get any
 -- guarantees regarding safety.  If 'rawSql' is not able to parse
 -- the results of your query back, then an exception is raised.
@@ -235,21 +242,7 @@ rawSql stmt = run
         srcRes <- rawQueryRes sql params
         liftIO $ with srcRes (\src -> runConduit $ src .| sink)
       where
-        sql = T.concat $ makeSubsts colSubsts $ T.splitOn placeholder stmt
-        placeholder = "??"
-        makeSubsts (s : ss) (t : ts) = t : s : makeSubsts ss ts
-        makeSubsts [] [] = []
-        makeSubsts [] ts = [T.intercalate placeholder ts]
-        makeSubsts ss [] = error (concat err)
-          where
-            err =
-                [ "rawsql: there are still "
-                , show (length ss)
-                , "'??' placeholder substitutions to be made "
-                , "but all '??' placeholders have already been "
-                , "consumed.  Please read 'rawSql's documentation "
-                , "on how '??' placeholders work."
-                ]
+        sql = substituteEntityPlaceholders colSubsts stmt
 
     run params = do
         conn <- projectBackend `liftM` ask

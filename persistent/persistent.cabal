@@ -88,6 +88,7 @@ library
     Database.Persist.Quasi.PersistSettings.Internal
     Database.Persist.Sql
     Database.Persist.Sql.Migration
+    Database.Persist.Sql.Raw.Internal
     Database.Persist.Sql.Types.Internal
     Database.Persist.Sql.Util
     Database.Persist.SqlBackend
@@ -180,6 +181,7 @@ test-suite test
     Database.Persist.ClassSpec
     Database.Persist.PersistValueSpec
     Database.Persist.QuasiSpec
+    Database.Persist.Sql.RawSpec
     Database.Persist.TH.CommentSpec
     Database.Persist.TH.CompositeKeyStyleSpec
     Database.Persist.TH.DiscoverEntitiesSpec
