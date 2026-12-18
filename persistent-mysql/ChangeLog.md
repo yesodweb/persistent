@@ -1,5 +1,37 @@
 # Changelog for persistent-mysql
 
+## 2.13.1.7
+
+* [#1633](https://github.com/yesodweb/persistent/pull/1633)
+    * Shorten generated foreign key names longer than 64 characters, including
+      those generated for `Foreign` declarations. A stable hash distinguishes
+      long names with the same prefix.
+
+* [#1648](https://github.com/yesodweb/persistent/pull/1648)
+    * Fix an intermittent test failure when MySQL rounds a `TIME` value to
+      `24:00:00`. Cover rounding at half seconds and midnight.
+
+##  2.13.1.6
+
+* [#1610](https://github.com/yesodweb/persistent/pull/1610)
+    * Added `NoAction` as a `CascadeAction` 
+
+##  2.13.1.5
+
+* [#1526](https://github.com/yesodweb/persistent/pull/1526)
+    * Parse `tinyint` column as `SqlOther "tinyint"` rather than `SqlBool`, fixing breakage in legitimate non-Boolean uses of `tinyint` on MySQL 8.0
+
+##  2.13.1.4
+
+* [#1459](https://github.com/yesodweb/persistent/pull/1459)
+    * Make use of `CautiousMigration` type alias for clarity.
+
+##  2.13.1.3
+
+* [#1372](https://github.com/yesodweb/persistent/pull/1372)
+    * Fix migrations which add a new column in `persistent-mysql` ([#1373](https://github.com/yesodweb/persistent/issues/1373))
+    * Include MigrationTest in `persistent-mysql` tests
+
 ##  2.13.1.2
 
 * [#1367](https://github.com/yesodweb/persistent/pull/1367),
