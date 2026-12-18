@@ -11,6 +11,7 @@
 {-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE TemplateHaskell #-}
 {-# LANGUAGE TypeFamilies #-}
+{-# LANGUAGE TypeOperators #-}
 {-# LANGUAGE UndecidableInstances #-}
 
 module CustomConstraintTest where
@@ -34,6 +35,19 @@ CustomConstraint3
     cc_id1 CustomConstraint1Id
     cc_id2 CustomConstraint1Id
     deriving Show
+|]
+
+share
+    [mkPersist sqlSettings, mkMigrate "longForeignKeyMigrate"]
+    [persistLowerCase|
+FinancialInstitution
+    name Text
+RecurringInternationalPaymentInstruction
+    billingCorrespondentFinancialInstitutionPrimary FinancialInstitutionId
+    billingCorrespondentFinancialInstitutionSecondary FinancialInstitutionId
+    payeeParentId FinancialInstitutionId
+    settlementAccount FinancialInstitutionId noreference
+    Foreign FinancialInstitution settlementAccountReference settlementAccount
 |]
 
 clean :: (MonadUnliftIO m) => SqlPersistT m ()
@@ -80,3 +94,40 @@ specs runDb = do
             -- This is where the error is thrown in `getColumn`
             _ <- getMigration customConstraintMigrate
             pure ()
+
+    describe "long foreign key names" $
+        after_ (runDb cleanLongForeignKeys) $
+            it "creates stable, distinct constraints for implicit and declared foreign keys" $
+                runDb $ do
+                    runMigration longForeignKeyMigrate
+                    let
+                        table = "recurring_international_payment_instruction"
+                    names <-
+                        rawSql
+                            "SELECT column_name, constraint_name FROM information_schema.key_column_usage \
+                            \WHERE constraint_schema = DATABASE() AND table_name = ? \
+                            \AND referenced_table_name = 'financial_institution'"
+                            [PersistText table]
+                    -- These names persist in existing schemas across package upgrades.
+                    let
+                        expected :: [(Text, Text)]
+                        expected =
+                            [
+                                ( "billing_correspondent_financial_institution_primary"
+                                , table <> "_bil_e6b5497b090f1d87"
+                                )
+                            ,
+                                ( "billing_correspondent_financial_institution_secondary"
+                                , table <> "_bil_ec1ae8ad72f0ef34"
+                                )
+                            , ("payee_parent_id", table <> "_payee_parent_id_fkey")
+                            , ("settlement_account", table <> "sett_a891115670243fa6")
+                            ]
+                    liftIO $
+                        [(col, name) | (Single col, Single name) <- names] `shouldMatchList` expected
+                    remaining <- getMigration longForeignKeyMigrate
+                    liftIO $ remaining `shouldBe` []
+  where
+    cleanLongForeignKeys = do
+        rawExecute "DROP TABLE IF EXISTS recurring_international_payment_instruction" []
+        rawExecute "DROP TABLE IF EXISTS financial_institution" []
