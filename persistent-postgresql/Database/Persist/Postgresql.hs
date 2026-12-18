@@ -123,6 +123,7 @@ import Database.Persist.Compatible
 import qualified Data.Vault.Strict as Vault
 import Database.Persist.Postgresql.Internal
 import Database.Persist.Sql
+import Database.Persist.Sql.Raw.Internal (escapePostgresqlPlaceholders)
 import qualified Database.Persist.Sql.Util as Util
 import Database.Persist.SqlBackend
 import System.IO.Unsafe (unsafePerformIO)
@@ -538,7 +539,7 @@ createBackend logFunc serverVersion smap conn =
 prepare' :: PG.Connection -> Text -> IO Statement
 prepare' conn sql = do
     let
-        query = PG.Query (T.encodeUtf8 sql)
+        query = PG.Query (T.encodeUtf8 $ escapePostgresqlPlaceholders sql)
     return
         Statement
             { stmtFinalize = return ()

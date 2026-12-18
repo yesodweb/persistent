@@ -2,6 +2,11 @@
 
 # 2.14.3.1 (unreleased)
 
+* [#1375](https://github.com/yesodweb/persistent/pull/1375)
+  * Fix `FormatError` for literal question marks in SQL strings, including
+    `[sqlQQ| SELECT 'hello world?' |]`. Existing `??` escapes still work.
+    Fixes [#1371](https://github.com/yesodweb/persistent/issues/1371).
+
 * [#1046](https://github.com/yesodweb/persistent/pull/1046)
   * Fix migrations that failed to create a table in the current schema when
     a table with the same name existed in another schema.
