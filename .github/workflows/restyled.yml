@@ -1,9 +1,11 @@
-# .github/workflows/restyled.yml
-
 name: Restyled
 
 on:
   pull_request:
+
+permissions:
+  contents: read
+  pull-requests: write
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -13,8 +15,18 @@ jobs:
   restyled:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
       - uses: restyled-io/actions/setup@v4
+      - name: Download the Restyled manifest
+        run: |
+          curl --fail --silent --show-error --location --retry 5 --retry-all-errors \
+            https://github.com/restyled-io/restylers/releases/download/stable/restylers.yaml \
+            --output "$RUNNER_TEMP/restylers.yaml"
       - uses: restyled-io/actions/run@v4
         with:
-          suggestions: true
+          manifest: ${{ runner.temp }}/restylers.yaml
+          # Fork and Dependabot tokens are read-only. Restyled still logs the patch.
+          suggestions: ${{ github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
