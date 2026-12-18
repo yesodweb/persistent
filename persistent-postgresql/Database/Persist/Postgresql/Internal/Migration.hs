@@ -182,9 +182,8 @@ runStmt getStmt sql values process = do
             (\src -> runConduit $ src .| CL.map process .| CL.consume)
     pure results
 
--- | Check for the existence of each of the input tables. The keys in the
--- returned Map are exactly the entity names in the argument; True means the
--- table exists.
+-- | Check each table in the schema where an unqualified CREATE TABLE would
+-- create it. Tables later in the search path must not suppress creation.
 getTableExistence
     :: (Text -> IO Statement)
     -> [EntityNameDB]
@@ -206,8 +205,8 @@ getTableExistence getStmt entityNames = do
         (errs, _) -> throwError (T.intercalate "\n" errs)
   where
     getTableExistenceSql =
-        "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname != 'pg_catalog'"
-            <> " AND schemaname != 'information_schema' AND tablename=ANY (?)"
+        "SELECT tablename FROM pg_catalog.pg_tables "
+            <> "WHERE schemaname=current_schema() AND tablename=ANY (?)"
 
     processTable :: [PersistValue] -> Either Text EntityNameDB
     processTable resultRow = do

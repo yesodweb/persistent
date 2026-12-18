@@ -1,5 +1,16 @@
 # Changelog for persistent
 
+# 2.18.1.1 (unreleased)
+* [#1429](https://github.com/yesodweb/persistent/pull/1429)
+    * Fix the Template Haskell test for an explicit `Id Int` field on 32-bit
+      platforms, where the expected SQL type is `SqlInt32`.
+* [#1637](https://github.com/yesodweb/persistent/pull/1637)
+  * Fixes interruptible logging on connection closing inside `createSqlPoolWithConfig` since `resource-pool-0.5.x`.
+* [#1541](https://github.com/yesodweb/persistent/pull/1541)
+    * `toPersistValueJSON` now uses `ToJSON`’s `toEncoding` instead of
+      `toJSON`. This provides a performance benefit because Aeson no
+      longer needs to construct intermediate `Value`s.
+
 # 2.18.1.0
 * [#1616](https://github.com/yesodweb/persistent/pull/1616)
   * Allow overriding the default cascade option for foreign keys. 

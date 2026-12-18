@@ -58,6 +58,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString.Lazy as BSL
 import Data.Conduit
 import qualified Data.Conduit.List as CL
+import Data.Digest.Pure.SHA (sha256, showDigest)
 import Data.Either (partitionEithers)
 import Data.Fixed (Pico)
 import Data.Function (on)
@@ -1766,6 +1767,34 @@ putManySql' (filter isFieldNotGenerated -> fields) ent n = q
             , Util.commaSeparated updates
             ]
 
+-- MySQL limits constraint names to 64 characters and requires foreign key
+-- names to be unique across the database. Keep the digest stable: migrations
+-- use the same name when looking up constraints in existing schemas.
+shortenForeignKeyName :: EntityNameDB -> ConstraintNameDB -> ConstraintNameDB
+shortenForeignKeyName (EntityNameDB table) original@(ConstraintNameDB name)
+    | T.length name <= 64 = original
+    | otherwise =
+        ConstraintNameDB $ T.take (64 - 1 - T.length suffix) name <> "_" <> suffix
+  where
+    -- NUL cannot occur in a MySQL identifier, so it separates the inputs
+    -- even when table and field names themselves contain underscores.
+    input = T.encodeUtf8 (table <> "\0" <> name)
+    suffix = T.pack $ take 16 $ showDigest $ sha256 $ BSL.fromStrict input
+
 mysqlMkColumns
     :: [EntityDef] -> EntityDef -> ([Column], [UniqueDef], [ForeignDef])
-mysqlMkColumns allDefs t = mkColumns allDefs t emptyBackendSpecificOverrides
+mysqlMkColumns allDefs t =
+    (columns, uniques, map shortenDeclaredForeignKey foreigns)
+  where
+    (columns, uniques, foreigns) =
+        mkColumns allDefs t $
+            setBackendSpecificForeignKeyName implicitName emptyBackendSpecificOverrides
+    implicitName table (FieldNameDB column) =
+        shortenForeignKeyName table $
+            ConstraintNameDB $
+                unEntityNameDB table <> "_" <> column <> "_fkey"
+    shortenDeclaredForeignKey fk =
+        fk
+            { foreignConstraintNameDBName =
+                shortenForeignKeyName (getEntityDBName t) (foreignConstraintNameDBName fk)
+            }

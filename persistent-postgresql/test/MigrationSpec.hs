@@ -580,6 +580,25 @@ spec = describe "MigrationSpec" $ do
 
         actual `shouldBe` Right expected
 
+    it "creates missing tables even if they exist later in the search path (#661)" $ runConnAssert $ do
+        let
+            migration = migrateModels [userEntityDef, passwordEntityDef]
+        rawExecute "CREATE SCHEMA migration_other" []
+        rawExecute "CREATE SCHEMA migration_target" []
+        rawExecute "SET LOCAL search_path TO migration_other" []
+        void $ runMigrationSilent migration
+        insert_ $ User "original" Nothing
+
+        rawExecute "SET LOCAL search_path TO migration_target, migration_other" []
+        void $ runMigrationSilent migration
+        insert_ $ User "new" Nothing
+        target <- rawSql "SELECT name FROM migration_target.users" []
+        original <- rawSql "SELECT name FROM migration_other.users" []
+        target `shouldBe` [Single ("new" :: Text)]
+        original `shouldBe` [Single ("original" :: Text)]
+        again <- getMigration migration
+        again `shouldBe` []
+
     it "no-ops on a migrated DB" $ runConnAssert $ do
         migrateManually
 
