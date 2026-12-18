@@ -613,6 +613,17 @@ mkDefaultKey mps pk unboundHaskellName =
             maybe id addFieldAttr (FieldAttrMaxlen <$> iidMaxLen iid) $
                 mkAutoIdField' pk unboundHaskellName (iidFieldSqlType iid)
 
+-- Let GHC expand type synonyms before deciding whether an explicit Id is a key.
+class PrimaryKeyReference key where
+    primaryKeyReference :: Proxy key -> EntityNameHS -> ReferenceDef
+
+instance {-# OVERLAPPABLE #-} PrimaryKeyReference key where
+    primaryKeyReference _ = ForeignRef
+
+instance (PersistEntity parent) => PrimaryKeyReference (Key parent) where
+    primaryKeyReference _ _ =
+        ForeignRef $ getEntityHaskellName $ entityDef (Proxy :: Proxy parent)
+
 fixPrimarySpec
     :: MkPersistSettings
     -> UnboundEntityDef
@@ -629,6 +640,10 @@ fixPrimarySpec mps unboundEnt = do
                     getUnboundEntityNameHS unboundEnt
                 fieldTyp =
                     fromMaybe (mkKeyConType entNameHS) (unboundIdType uid)
+                reference =
+                    case unboundIdType uid of
+                        Nothing -> lift (ForeignRef entNameHS)
+                        Just typ -> [|primaryKeyReference (Proxy :: Proxy $(pure (ftToType typ))) entNameHS|]
             [|
                 EntityIdField
                     FieldDef
@@ -643,7 +658,7 @@ fixPrimarySpec mps unboundEnt = do
                         , fieldStrict =
                             False
                         , fieldReference =
-                            ForeignRef entNameHS
+                            $(reference)
                         , fieldAttrs =
                             unboundIdAttrs uid
                         , fieldComments =

@@ -152,8 +152,21 @@ mkColumns allDefs t overrides =
             , cGenerated = fieldGenerated fd
             , cDefaultConstraintName = Nothing
             , cMaxLen = maxLen $ fieldAttrs fd
-            , cReference = mkColumnReference fd
+            , cReference = idColumnReference fd
             }
+
+    -- A shared Haskell primary key does not yet declare a SQL constraint (#943).
+    -- Keep explicit reference= overrides and user-supplied column definitions.
+    idColumnReference fd
+        | fieldIsImplicitIdColumn fd
+        , ForeignRef target <- fieldReference fd
+        , target /= getEntityHaskellName t
+        , not (any isExplicitReference (fieldAttrs fd)) =
+            Nothing
+        | otherwise = mkColumnReference fd
+
+    isExplicitReference (FieldAttrReference _) = True
+    isExplicitReference _ = False
 
     tableName :: EntityNameDB
     tableName = getEntityDBName t

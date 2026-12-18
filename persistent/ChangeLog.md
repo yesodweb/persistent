@@ -4,6 +4,11 @@
 * [#1375](https://github.com/yesodweb/persistent/pull/1375)
     * Keep `rawSql` from expanding `??` inside quoted text or SQL comments
       when selecting entities.
+* [#1651](https://github.com/yesodweb/persistent/pull/1651)
+    * `fieldReference` now reports the parent entity for shared primary keys
+      declared with `Id ParentId` or `Id (Key Parent)`. Qualified scalar IDs
+      keep their owning entity as the reference. Rerunning a MySQL migration
+      leaves the shared primary key’s SQL constraints unchanged.
 * [#1429](https://github.com/yesodweb/persistent/pull/1429)
     * Fix the Template Haskell test for an explicit `Id Int` field on 32-bit
       platforms, where the expected SQL type is `SqlInt32`.
