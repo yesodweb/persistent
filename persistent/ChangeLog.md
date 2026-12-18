@@ -1,6 +1,9 @@
 # Changelog for persistent
 
 # 2.18.1.1 (unreleased)
+* [#1651](https://github.com/yesodweb/persistent/pull/1651)
+    * Fix the foreign target reported by `fieldReference` for shared primary
+      keys declared with `Id ParentId` or `Id (Key Parent)`.
 * [#1429](https://github.com/yesodweb/persistent/pull/1429)
     * Fix the Template Haskell test for an explicit `Id Int` field on 32-bit
       platforms, where the expected SQL type is `SqlInt32`.
