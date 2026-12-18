@@ -116,8 +116,7 @@ spec = describe "ForeignRefSpec" $ do
             edef =
                 entityDef $ Proxy @CustomIdReference
         it "should have a foreign reference" $ do
-            pendingWith
-                "Shared primary key points to itself: https://github.com/yesodweb/persistent/issues/1650"
+            pendingWith "https://github.com/yesodweb/persistent/issues/1650"
             case getEntityId edef of
                 EntityIdField fieldDef ->
                     fieldReference fieldDef
