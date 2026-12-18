@@ -37,8 +37,8 @@ import qualified MigrationColumnLengthTest
 import qualified MigrationOnlyTest
 import qualified MpsCustomPrefixTest
 import qualified MpsNoPrefixTest
-import qualified PersistentTest
 import qualified PersistUniqueTest
+import qualified PersistentTest
 import qualified PrimaryTest
 import qualified RawSqlTest
 import qualified ReadWriteTest
@@ -80,7 +80,9 @@ import qualified MigrationTest
 type Tuple = (,)
 
 -- Test lower case names
-share [mkPersist persistSettings, mkMigrate "dataTypeMigrate"] [persistLowerCase|
+share
+    [mkPersist persistSettings, mkMigrate "dataTypeMigrate"]
+    [persistLowerCase|
 DataTypeTable no-json
     text Text
     textMaxLen Text maxlen=100
@@ -98,7 +100,9 @@ DataTypeTable no-json
     utc UTCTime
 |]
 
-share [mkPersist sqlSettings, mkMigrate "idSetup"] [persistLowerCase|
+share
+    [mkPersist sqlSettings, mkMigrate "idSetup"]
+    [persistLowerCase|
 Simple
     text Text
     deriving Show Eq
@@ -109,7 +113,9 @@ SimpleReference
     deriving Show Eq
 |]
 
-share [mkPersist sqlSettings, mkMigrate "idMigrateTest"] [persistLowerCase|
+share
+    [mkPersist sqlSettings, mkMigrate "idMigrateTest"]
+    [persistLowerCase|
 Simple2 sql=simple
     text Text
     int Int default=0
@@ -122,41 +128,47 @@ SimpleReference2 sql=simple_reference
 |]
 
 instance Arbitrary DataTypeTable where
-  arbitrary = DataTypeTable
-     <$> arbText                -- text
-     <*> (T.take 100 <$> arbText)          -- textManLen
-     <*> arbitrary              -- bytes
-     <*> liftA2 (,) arbitrary arbText      -- bytesTextTuple
-     <*> (BS.take 100 <$> arbitrary)       -- bytesMaxLen
-     <*> arbitrary              -- int
-     <*> arbitrary              -- intList
-     <*> arbitrary              -- intMap
-     <*> arbitrary              -- double
-     <*> arbitrary              -- bool
-     <*> arbitrary              -- day
-     <*> arbitrary              -- pico
-     <*> (truncateTimeOfDay =<< arbitrary) -- time
-     <*> (truncateUTCTime   =<< arbitrary) -- utc
+    arbitrary =
+        DataTypeTable
+            <$> arbText -- text
+            <*> (T.take 100 <$> arbText) -- textManLen
+            <*> arbitrary -- bytes
+            <*> liftA2 (,) arbitrary arbText -- bytesTextTuple
+            <*> (BS.take 100 <$> arbitrary) -- bytesMaxLen
+            <*> arbitrary -- int
+            <*> arbitrary -- intList
+            <*> arbitrary -- intMap
+            <*> arbitrary -- double
+            <*> arbitrary -- bool
+            <*> arbitrary -- day
+            <*> arbitrary -- pico
+            <*> (truncateTimeOfDay =<< arbitrary) -- time
+            <*> (truncateUTCTime =<< arbitrary) -- utc
 
-share [mkPersist sqlSettings, mkMigrate "migrateAll"] [persistLowerCase|
+share
+    [mkPersist sqlSettings, mkMigrate "migrateAll"]
+    [persistLowerCase|
 Test
   time UTCTime
 |]
 
-setup :: MonadIO m => Migration -> ReaderT SqlBackend m ()
+setup :: (MonadIO m) => Migration -> ReaderT SqlBackend m ()
 setup migration = do
-  printMigration migration
-  runMigrationUnsafe migration
+    printMigration migration
+    runMigrationUnsafe migration
 
 main :: IO ()
 main = do
-    handle (\(_ :: IOException) -> return ())
-        $ removeFile $ fromText sqlite_database_file
-    handle (\(_ :: IOException) -> return ())
-        $ removeFile $ fromText sqlite_foo_database_file
+    handle (\(_ :: IOException) -> return ()) $
+        removeFile $
+            fromText sqlite_database_file
+    handle (\(_ :: IOException) -> return ()) $
+        removeFile $
+            fromText sqlite_foo_database_file
 
     runConn $ do
-        mapM_ setup
+        mapM_
+            setup
             [ ForeignKey.compositeMigrate
             , PersistentTest.testMigrate
             , PersistentTest.noPrefixMigrate
@@ -180,11 +192,9 @@ main = do
             , TransactionLevelTest.migration
             , LongIdentifierTest.migration
             , SchemaTest.migration
-            , SchemaTest.migration
             ]
         PersistentTest.cleanDB
         ForeignKey.cleanDB
-
 
     hspec $ do
         describe "Database" $ describe "Persist" $ describe "Sqlite" $ do
@@ -206,7 +216,7 @@ main = do
             , TestFn "time" (DataTypeTest.roundTime . dataTypeTableTime)
             , TestFn "utc" (DataTypeTest.roundUTCTime . dataTypeTableUtc)
             ]
-            [ ("pico", dataTypeTablePico) ]
+            [("pico", dataTypeTablePico)]
             dataTypeTableDouble
         HtmlTest.specsWith
             db
@@ -220,10 +230,11 @@ main = do
         TypeLitFieldDefsTest.specsWith db
         Recursive.specsWith db
         SumTypeTest.specsWith db (Just (runMigrationSilent SumTypeTest.sumTypeMigrate))
-        MigrationOnlyTest.specsWith db
-            (Just
-                $ runMigrationSilent MigrationOnlyTest.migrateAll1
-                >> runMigrationSilent MigrationOnlyTest.migrateAll2
+        MigrationOnlyTest.specsWith
+            db
+            ( Just $
+                runMigrationSilent MigrationOnlyTest.migrateAll1
+                    >> runMigrationSilent MigrationOnlyTest.migrateAll2
             )
         PersistentTest.specsWith db
         PersistentTest.filterOrSpecs db
@@ -236,7 +247,9 @@ main = do
 
         MpsNoPrefixTest.specsWith db
         MpsCustomPrefixTest.specsWith db
-        EmptyEntityTest.specsWith db (Just (runMigrationSilent EmptyEntityTest.migration))
+        EmptyEntityTest.specsWith
+            db
+            (Just (runMigrationSilent EmptyEntityTest.migration))
         CompositeTest.specsWith db
         PersistUniqueTest.specsWith db
         PrimaryTest.specsWith db
@@ -250,6 +263,52 @@ main = do
         LongIdentifierTest.specsWith db
         GeneratedColumnTestSQL.specsWith db
         SchemaTest.specsWith db
+        describe "attached databases" $ do
+            it "binds the file and database names as data" $ asIO $ runSqlite ":memory:" $ do
+                attachDatabaseFile ":memory:" (SchemaNameDB "a'b\"c")
+                rawExecute "CREATE TABLE \"a'b\"\"c\".sample (value INTEGER)" []
+                rawExecute "INSERT INTO \"a'b\"\"c\".sample VALUES (1)" []
+                result <- rawSql "SELECT value FROM \"a'b\"\"c\".sample" []
+                liftIO $ result @?= [Single (1 :: Int)]
+            it "rebuilds only the attached table when a column is added" $ asIO $ runSqlite ":memory:" $ do
+                let
+                    schema = SchemaNameDB "data.v1"
+                    inSchema = setEntitySchema (Just schema)
+                    original = inSchema $ entityDef (Nothing :: Maybe Simple)
+                    updated = inSchema $ entityDef (Nothing :: Maybe Simple2)
+                attachDatabaseFile ":memory:" schema
+                rawExecute "CREATE TABLE simple (other INTEGER)" []
+                rawExecute "INSERT INTO simple VALUES (42)" []
+                void $ runMigrationSilent $ migrate [original] original
+                rawExecute "INSERT INTO \"data.v1\".simple (text) VALUES ('kept')" []
+                void $ runMigrationSilent $ migrate [updated] updated
+                again <- getMigration $ migrate [updated] updated
+                attached <- rawSql "SELECT text, int FROM \"data.v1\".simple" []
+                originalRows <- rawSql "SELECT other FROM simple" []
+                liftIO $ again @?= []
+                liftIO $ attached @?= [(Single ("kept" :: Text), Single (0 :: Int))]
+                liftIO $ originalRows @?= [Single (42 :: Int)]
+            it "rejects implicit and explicit cross-database foreign keys" $ db $ do
+                result <- parseMigration SchemaTest.crossSchemaMigration
+                case result of
+                    Left errors -> liftIO $ do
+                        length errors @?= 3
+                        forM_ errors $ \msg ->
+                            msg `shouldSatisfy` T.isInfixOf "cross-database foreign keys"
+                    Right sql -> liftIO $ expectationFailure $ "Unexpected migration " <> show sql
+            it "separates foreign key violations with the same rowid" $ asIO $ do
+                let
+                    connInfo = Lens.set fkEnabled False $ mkSqliteConnectionInfo ":memory:"
+                runSqliteInfo connInfo $ do
+                    attachDatabaseFile ":memory:" (SchemaNameDB "other")
+                    forM_ ["main", "other"] $ \schema -> do
+                        rawExecute ("CREATE TABLE " <> schema <> ".p (id INTEGER PRIMARY KEY)") []
+                        rawExecute ("CREATE TABLE " <> schema <> ".c (parent INTEGER REFERENCES p)") []
+                        rawExecute ("INSERT INTO " <> schema <> ".c VALUES (1)") []
+                    violations <- runConduit (checkForeignKeys .| CL.consume)
+                    liftIO $
+                        map foreignKeySchema violations
+                            `shouldMatchList` [Nothing, Just $ SchemaNameDB "other"]
 
         it "issue #328" $ asIO $ runSqliteInfo (mkSqliteConnectionInfo ":memory:") $ do
             void $ runMigrationSilent migrateAll
@@ -262,7 +321,7 @@ main = do
             tid <- insert $ Test now
             Just (Test now') <- get tid
             liftIO $ now' `shouldBe` now
-        it "issue #564" $ asIO $ withSystemTempFile "test564.sqlite3"$ \fp h -> do
+        it "issue #564" $ asIO $ withSystemTempFile "test564.sqlite3" $ \fp h -> do
             hClose h
             conn <- Sqlite.open (T.pack fp)
             Sqlite.close conn
@@ -273,7 +332,8 @@ main = do
 
         it "afterException" $ asIO $ runSqliteInfo (mkSqliteConnectionInfo ":memory:") $ do
             void $ runMigrationSilent testMigrate
-            let catcher :: forall m. Monad m => SomeException -> m ()
+            let
+                catcher :: forall m. (Monad m) => SomeException -> m ()
                 catcher _ = return ()
             insert_ $ Person "A" 0 Nothing
             insert_ (Person "A" 1 Nothing) `catch` catcher

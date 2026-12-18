@@ -1,9 +1,14 @@
 # Changelog for persistent-mysql
 
-##  2.13.1.6
+## 2.13.1.7
 
 * [#1561](https://github.com/yesodweb/persistent/pull/1561)
-    * Add schema support to Persistent
+  * Support `schema=` for tables in another MySQL database.
+
+##  2.13.1.6
+
+* [#1610](https://github.com/yesodweb/persistent/pull/1610)
+    * Added `NoAction` as a `CascadeAction` 
 
 ##  2.13.1.5
 

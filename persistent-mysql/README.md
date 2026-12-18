@@ -6,15 +6,14 @@ A backend for the `persistent` database library for the MySQL database server.
 
 ## Development
 
-To run tests on this library, you will need to have a MySQL database server set up and running on your computer.
-The test suite expects to see databases named `test` and `foo`, and a user with username `test` and password `test`. You can set this up with roughly as follows:
+The local tests connect to MySQL on `127.0.0.1:3306` as `test` with password `test`.
+Run the following SQL as an administrator on a local instance reserved for tests.
+The tests use both the default database `test` and a second database called `foo`.
 
-```
-mysql -u root # MySQL root username and password may vary
+```sql
 CREATE DATABASE test;
 CREATE DATABASE foo;
-CREATE USER 'test'@'localhost' IDENTIFIED BY 'test';
-GRANT ALL on test.* TO 'test'@'localhost';
-GRANT ALL on foo.* TO 'test'@'localhost';
-USE test;
+CREATE USER 'test'@'127.0.0.1' IDENTIFIED BY 'test';
+GRANT ALL ON test.* TO 'test'@'127.0.0.1';
+GRANT ALL ON foo.* TO 'test'@'127.0.0.1';
 ```

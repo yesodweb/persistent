@@ -1,8 +1,13 @@
 # Changelog for persistent-qq
 
-## 2.12.0.7
+## 2.12.0.8
 
-* Add tests for the new `schema=` annotation. [#1561](https://github.com/yesodweb/persistent/pull/1561)
+* [#1561](https://github.com/yesodweb/persistent/pull/1561)
+  * Test table and column substitutions for entities in a named schema.
+
+## 2.12.0.7
+* [#1601](https://github.com/yesodweb/persistent/pull/1601)
+  * Adjust a test to avoid deprecated entity definition syntax
 
 ## 2.12.0.6
 

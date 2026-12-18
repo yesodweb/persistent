@@ -6,22 +6,14 @@ A backend for the `persistent` database library for the PostgreSQL database serv
 
 ## Development
 
-To run tests on this library, you will need to have a PostgreSQL database server set up and running on your computer.
-The tests will expect to connect to a database named `test` using the `postgres` user and no password, as well as a schema `foo`.
-This can be done via the Postgresql command line.
+The local tests connect to the database `test` on `localhost:5432` as `postgres`.
+They use both the default schema and a second schema called `foo`.
+Run these commands against a local PostgreSQL instance reserved for tests.
 
-```
-$ psql -d postgres
-postgres=# CREATE DATABASE test;
-CREATE DATABASE
-postgres=# \c test
-psql (<version numbers>)
-You are now connected to database "test" as user "postgres".
-test=# CREATE SCHEMA foo;
-CREATE SCHEMA
+```sh
+createdb -h localhost -U postgres test
+psql -h localhost -U postgres -d test -c 'CREATE SCHEMA foo'
 ```
 
-The tests do not pass a test and expect to connect with the `postgres` user.
-Ensure that peer authentication is allowed for this.
-An easy/insecure way to do this is to set the `METHOD` to `trust` for all the login methods in `/etc/postgresql/XX/main/pg_hba.conf`.
-(TODO: make this better?)
+The tests use libpq's default authentication settings. If the server requires
+a password, configure it in `~/.pgpass`.

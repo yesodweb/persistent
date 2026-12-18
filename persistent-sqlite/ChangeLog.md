@@ -1,10 +1,16 @@
 # Changelog for persistent-sqlite
 
-## 2.13.4
+## 2.14.0.0
 
 * [#1561](https://github.com/yesodweb/persistent/pull/1561)
-    * Add schema support to Persistent.
-    * Add 'attachDatabaseFile' for attaching database files as schemas.
+  * Support `schema=` for attached SQLite databases and add `attachDatabaseFile`.
+  * Add `foreignKeySchema` to `ForeignKeyViolation` so callers can identify the attached database.
+
+## 2.13.3.1
+
+* [1585](https://github.com/yesodweb/persistent/pull/1585)
+    * Fix missing timezone "Z" in Sqlite UTCTime strings, e.g.
+      "2025-04-12T06:53:42Z"
 
 ## 2.13.3.0
 

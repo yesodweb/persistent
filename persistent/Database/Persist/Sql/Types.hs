@@ -1,16 +1,26 @@
 module Database.Persist.Sql.Types
     ( module Database.Persist.Sql.Types
-    , SqlBackend, SqlReadBackend (..), SqlWriteBackend (..)
-    , Statement (..), LogFunc, InsertSqlResult (..)
-    , readToUnknown, readToWrite, writeToUnknown
-    , SqlBackendCanRead, SqlBackendCanWrite, SqlReadT, SqlWriteT, IsSqlBackend
-    , OverflowNatural(..)
-    , ConnectionPoolConfig(..)
+    , SqlBackend
+    , SqlReadBackend (..)
+    , SqlWriteBackend (..)
+    , Statement (..)
+    , LogFunc
+    , InsertSqlResult (..)
+    , readToUnknown
+    , readToWrite
+    , writeToUnknown
+    , SqlBackendCanRead
+    , SqlBackendCanWrite
+    , SqlReadT
+    , SqlWriteT
+    , IsSqlBackend
+    , OverflowNatural (..)
+    , ConnectionPoolConfig (..)
     ) where
 
-import Control.Exception (Exception(..))
+import Control.Exception (Exception (..))
 import Control.Monad.Logger (NoLoggingT)
-import Control.Monad.Trans.Reader (ReaderT(..))
+import Control.Monad.Trans.Reader (ReaderT (..))
 import Control.Monad.Trans.Resource (ResourceT)
 import Data.Pool (Pool)
 import Data.Text (Text)
@@ -20,13 +30,13 @@ import Database.Persist.Sql.Types.Internal
 import Database.Persist.Types
 
 data Column = Column
-    { cName      :: !FieldNameDB
-    , cNull      :: !Bool
-    , cSqlType   :: !SqlType
-    , cDefault   :: !(Maybe Text)
+    { cName :: !FieldNameDB
+    , cNull :: !Bool
+    , cSqlType :: !SqlType
+    , cDefault :: !(Maybe Text)
     , cGenerated :: !(Maybe Text)
-    , cDefaultConstraintName   :: !(Maybe ConstraintNameDB)
-    , cMaxLen    :: !(Maybe Integer)
+    , cDefaultConstraintName :: !(Maybe ConstraintNameDB)
+    , cMaxLen :: !(Maybe Integer)
     , cReference :: !(Maybe ColumnReference)
     }
     deriving (Eq, Ord, Show)
@@ -36,13 +46,13 @@ data Column = Column
 -- @since 2.11.0.0
 data ColumnReference = ColumnReference
     { crTableName :: !EntityNameDB
-    -- ^ The foreign table's name.
+    -- ^ The referenced table, which can be the table defining this key.
     --
     -- @since 2.11.0.0
     , crSchemaName :: !(Maybe SchemaNameDB)
-    -- ^ The name of the schema that the foreign table belongs to.
+    -- ^ Schema of the referenced table, if explicitly qualified.
     --
-    -- @since 2.15.0
+    -- @since 2.19.0.0
     , crConstraintName :: !ConstraintNameDB
     -- ^ The name of the foreign key constraint.
     --
@@ -55,9 +65,22 @@ data ColumnReference = ColumnReference
     }
     deriving (Eq, Ord, Show)
 
-data PersistentSqlException = StatementAlreadyFinalized Text
-                            | Couldn'tGetSQLConnection
-    deriving Show
+-- | The referenced table, including its schema when specified.
+--
+-- @since 2.19.0.0
+columnReferenceTarget :: ColumnReference -> QualifiedEntityName
+columnReferenceTarget ref = QualifiedEntityName (crSchemaName ref) (crTableName ref)
+
+-- | The target of an explicit @Foreign@ declaration.
+--
+-- @since 2.19.0.0
+foreignDefTarget :: ForeignDef -> QualifiedEntityName
+foreignDefTarget ref = QualifiedEntityName (foreignRefSchemaDBName ref) (foreignRefTableDBName ref)
+
+data PersistentSqlException
+    = StatementAlreadyFinalized Text
+    | Couldn'tGetSQLConnection
+    deriving (Show)
 instance Exception PersistentSqlException
 
 type SqlPersistT = ReaderT SqlBackend
@@ -70,13 +93,17 @@ type ConnectionPool = Pool SqlBackend
 --
 -- @since 2.11.0.0
 data ConnectionPoolConfig = ConnectionPoolConfig
-    { connectionPoolConfigStripes :: Int -- ^ How many stripes to divide the pool into. See "Data.Pool" for details. Default: 1.
-    , connectionPoolConfigIdleTimeout :: NominalDiffTime -- ^ How long connections can remain idle before being disposed of, in seconds. Default: 600
-    , connectionPoolConfigSize :: Int -- ^ How many connections should be held in the connection pool. Default: 10
+    { connectionPoolConfigStripes :: Int
+    -- ^ How many stripes to divide the pool into. See "Data.Pool" for details. Default: 1.
+    , connectionPoolConfigIdleTimeout :: NominalDiffTime
+    -- ^ How long connections can remain idle before being disposed of, in seconds. Default: 600
+    , connectionPoolConfigSize :: Int
+    -- ^ How many connections should be held in the connection pool. Default: 10
     }
     deriving (Show)
 
 -- TODO: Bad defaults for SQLite maybe?
+
 -- | Initializes a ConnectionPoolConfig with default values. See the documentation of 'ConnectionPoolConfig' for each field's default value.
 --
 -- @since 2.11.0.0
@@ -134,7 +161,6 @@ defaultConnectionPoolConfig = ConnectionPoolConfig 1 600 10
 --
 -- Note that 'rawSql' knows how to replace the double question
 -- marks @??@ because of the type of the @results@.
-
 
 -- | A single column (see 'rawSql').  Any 'PersistField' may be
 -- used here, including 'PersistValue' (which does not do any
