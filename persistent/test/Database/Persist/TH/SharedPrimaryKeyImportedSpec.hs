@@ -64,7 +64,6 @@ spec = describe "Shared Primary Keys Imported" $ do
 
     describe "foreign reference should work" $ do
         it "should have a foreign reference" $ do
-            pendingWith "issue #1289"
             let
                 Just fd =
                     getEntityIdField (entityDef (Proxy @ProfileX))

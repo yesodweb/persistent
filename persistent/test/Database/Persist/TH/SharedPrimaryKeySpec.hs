@@ -102,6 +102,10 @@ spec = describe "Shared Primary Keys" $ do
                 `shouldBe` sqlType (Proxy @UserId)
         testSqlTypeEquivalent (Proxy @Profile2)
 
+        it "references User through its Id (Key User) field" $ do
+            fieldReference (persistFieldDef Profile2Id)
+                `shouldBe` ForeignRef (EntityNameHS "User")
+
     describe "getEntityId FieldDef" $ do
         it "should match underlying primary key" $ do
             getSqlType (Proxy @User)
@@ -109,6 +113,10 @@ spec = describe "Shared Primary Keys" $ do
 
     describe "DayKeyTable" $ do
         testSqlTypeEquivalent (Proxy @DayKeyTable)
+
+        it "keeps the owning entity as the reference for a scalar Id" $ do
+            fieldReference (persistFieldDef DayKeyTableId)
+                `shouldBe` ForeignRef (EntityNameHS "DayKeyTable")
 
         it "sqlType has Day type" $ do
             sqlType (Proxy @Day)
