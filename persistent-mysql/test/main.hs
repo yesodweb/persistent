@@ -23,7 +23,7 @@ import Data.IntMap (IntMap)
 import qualified Data.Text as T
 import Data.Time
     ( Day
-    , TimeOfDay
+    , TimeOfDay (..)
     , UTCTime (..)
     , timeOfDayToTime
     , timeToTimeOfDay
@@ -120,12 +120,19 @@ instance Arbitrary (DataTypeTableGeneric backend) where
             <*> arbitrary -- bool
             <*> arbitrary -- day
             <*> arbitrary -- pico
-            <*> (truncateTimeOfDay =<< arbitrary) -- time
+            <*> ((truncateTimeOfDay =<< arbitrary) `suchThat` roundsWithinDay) -- time
             <*> (truncateUTCTime =<< arbitrary) -- utc
             <*> (truncateTimeOfDay =<< arbitrary) -- timeFrac
             <*> (truncateUTCTime =<< arbitrary) -- utcFrac
             <*> arbitrary -- tinyint
             <*> choose (-8, 7) -- tinyint4
+
+-- MySQL rounds TIME to whole seconds. The last half second of the day
+-- becomes 24:00:00, a valid duration that cannot decode as a TimeOfDay.
+-- TIME(6) keeps the fractional seconds, so it needs no such restriction.
+roundsWithinDay :: TimeOfDay -> Bool
+roundsWithinDay t = roundFn (timeOfDayToTime t) < 24 * 60 * 60
+
 setup :: (HasCallStack, MonadUnliftIO m) => Migration -> ReaderT SqlBackend m ()
 setup migration = do
     printMigration migration
@@ -190,6 +197,26 @@ main = do
             ]
             [("pico", dataTypeTablePico)]
             dataTypeTableDouble
+        it "rounds TIME to seconds and preserves microseconds in TIME(6)" $ db $ do
+            let
+                times =
+                    [ TimeOfDay 12 0 0.5
+                    , TimeOfDay 23 59 59.499999
+                    , TimeOfDay 23 59 59.5
+                    , TimeOfDay 23 59 59.999999
+                    ]
+                expected t
+                    | roundsWithinDay t = T.pack (show (roundTime t))
+                    | otherwise = "24:00:00"
+            forM_ times $ \t -> do
+                -- Read TIME as text so we can check 24:00:00 too.
+                [(Single rounded, Single precise)] <-
+                    rawSql
+                        "SELECT CAST(CAST(? AS TIME) AS CHAR), CAST(? AS TIME(6))"
+                        [toPersistValue t, toPersistValue t]
+                liftIO $ do
+                    rounded `shouldBe` expected t
+                    precise `shouldBe` t
         HtmlTest.specsWith
             db
             (Just (runMigrationSilent HtmlTest.htmlMigrate))
@@ -241,8 +268,9 @@ main = do
         GeneratedColumnTestSQL.specsWith db
         JSONTest.specs
 
+-- MySQL rounds half seconds up, while Haskell's round chooses the even integer.
 roundFn :: (RealFrac a) => a -> Integer
-roundFn = round
+roundFn seconds = floor (seconds + 0.5)
 
 roundTime :: TimeOfDay -> TimeOfDay
 roundTime t = timeToTimeOfDay $ fromIntegral $ roundFn $ timeOfDayToTime t
