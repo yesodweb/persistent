@@ -1,52 +1,27 @@
 name: CI
+
 on:
   push:
-    branches:
-      - master
+    branches: [master]
   pull_request:
-    types:
-      - opened
-      - synchronize
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   build:
-    services:
-      postgres:
-        image: postgres:12-alpine
-        env:
-          POSTGRES_USER: perstest
-          POSTGRES_PASSWORD: perstest
-          POSTGRES_DB: persistent
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd pg_isready
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-      # mysql-service Label used to access the service container
-      mysql-service:
-        # Docker Hub image (also with version)
-        image: mysql:8.0
-        env:
-          ## Accessing to Github secrets, where you can store your configuration
-          MYSQL_USER: test
-          MYSQL_PASSWORD: test
-          MYSQL_ROOT_PASSWORD: test
-          MYSQL_DATABASE: test
-        ## map the "external" 33306 port with the "internal" 3306
-        ports:
-          - 33306:3306
-        # Set health checks to wait until mysql database has started (it takes some seconds to start)
-        options: >-
-          --health-cmd="mysqladmin ping"
-          --health-interval=10s
-          --health-timeout=5s
-          --health-retries=3
+    name: GHC ${{ matrix.ghc }} / Cabal ${{ matrix.cabal }}
+    # mysql-simple depends on pcre-light, which needs libpcre3-dev (absent on 26.04).
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        cabal: ["3.12"]
+        cabal: ["3.18"]
         ghc:
           - "8.8"
           - "8.10"
@@ -58,58 +33,93 @@ jobs:
           - "9.10"
           - "9.12"
           - "9.14"
+        # Exercise the newest servers on one compiler alongside the previous majors.
+        include:
+          - ghc: "9.14"
+            postgres: "19"
+            mysql: "9.7"
+            mongo: "9.0"
 
+    services:
+      postgres:
+        image: postgres:${{ matrix.postgres || '18' }}-alpine
+        env:
+          POSTGRES_USER: perstest
+          POSTGRES_PASSWORD: perstest
+          POSTGRES_DB: persistent
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -h 127.0.0.1 -U perstest -d persistent"
+          --health-interval=5s --health-timeout=5s --health-retries=12
+      mysql:
+        image: mysql:${{ matrix.mysql || '8.4' }}
+        env:
+          MYSQL_USER: test
+          MYSQL_PASSWORD: test
+          MYSQL_ROOT_PASSWORD: test
+          MYSQL_DATABASE: test
+        ports:
+          - 33306:3306
+        options: >-
+          --health-cmd="mysql -h127.0.0.1 -utest -ptest test -e 'SELECT 1'"
+          --health-interval=5s --health-timeout=5s --health-retries=12
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd="redis-cli ping"
+          --health-interval=5s --health-timeout=5s --health-retries=12
+
+    defaults:
+      run:
+        shell: bash
     env:
-      CONFIG: "--enable-tests --enable-benchmarks"
+      CABAL_FLAGS: "--enable-tests --enable-benchmarks --disable-optimization"
+
     steps:
-      - uses: actions/checkout@v2
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install native dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libmysqlclient-dev libpcre3-dev libpq-dev
       - uses: haskell-actions/setup@v2
-        id: setup-haskell-cabal
+        id: haskell
         with:
           ghc-version: ${{ matrix.ghc }}
           cabal-version: ${{ matrix.cabal }}
-      - name: Check MySQL connection
-        run: mysql -utest -ptest -h127.0.0.1 --port=33306 test -e "SELECT 1;"
-      - name: Start Redis
-        uses: shogo82148/actions-setup-redis@v1
-      - run: sudo apt-get update && sudo apt-get install -y libpcre3-dev
-      - run: cabal v2-update
-      - run: cabal v2-freeze $CONFIG
-      - run: cat cabal.project.freeze
+      - name: Freeze dependencies
+        id: plan
+        run: |
+          cabal freeze ${{ env.CABAL_FLAGS }}
+          cat cabal.project.freeze
+          # A new index timestamp alone doesn't change the resolved dependencies.
+          echo "hash=$(sed '/^index-state:/d' cabal.project.freeze | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6
         with:
           path: |
-            ${{ steps.setup-haskell-cabal.outputs.cabal-store }}
+            ${{ steps.haskell.outputs.cabal-store }}
             dist-newstyle
-          key: ${{ runner.os }}-${{ matrix.ghc }}-${{ hashFiles('cabal.project.freeze') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-${{ steps.haskell.outputs.ghc-version }}-${{ steps.haskell.outputs.cabal-version }}-${{ steps.plan.outputs.hash }}
           restore-keys: |
-            ${{ runner.os }}-${{ matrix.ghc }}-${{ hashFiles('cabal.project.freeze') }}
-            ${{ runner.os }}-${{ matrix.ghc }}-
-      - run: cabal v2-build all --disable-optimization $CONFIG
-      # Start MongoDB *after* the heavy build, immediately before the tests that
-      # need it. Unlike postgres/mysql (declared as health-gated `services`),
-      # MongoDB is started by an action step with no readiness gate, and the
-      # test harness connects once with no retry. Starting it before the ~10m
-      # build left a long window where the container could be resource-starved
-      # and become unreachable, producing flaky "Connection refused" failures
-      # in the persistent-mongoDB suite.
-      - name: Start MongoDB
-        uses: supercharge/mongodb-github-action@1.12.0
-        with:
-          mongodb-version: '5.0'
-      - name: Wait for MongoDB to accept connections
+            ${{ runner.os }}-${{ runner.arch }}-${{ steps.haskell.outputs.ghc-version }}-${{ steps.haskell.outputs.cabal-version }}-
+      - run: cabal build all ${{ env.CABAL_FLAGS }}
+
+      # Start MongoDB after the memory-intensive build. The tests connect only once.
+      - name: Start MongoDB and wait for a successful ping
         run: |
-          for i in $(seq 1 30); do
-            if (exec 3<>/dev/tcp/127.0.0.1/27017) 2>/dev/null; then
-              exec 3>&- 3<&-
-              echo "MongoDB is accepting connections on 127.0.0.1:27017"
+          docker run --detach --name mongodb --publish 127.0.0.1:27017:27017 mongo:${{ matrix.mongo || '8.0' }}
+          for _ in {1..30}; do
+            if docker exec mongodb mongosh --quiet --eval 'db.adminCommand({ping: 1})'; then
               exit 0
             fi
-            echo "Waiting for MongoDB... ($i/30)"
             sleep 2
           done
-          echo "MongoDB did not become reachable in time" >&2
+          docker logs mongodb
           exit 1
-      - run: cabal v2-test all --disable-optimization $CONFIG --test-options "--fail-on-focus"
-      - run: cabal v2-bench all --disable-optimization $CONFIG
-      - run: cabal v2-sdist all
+      - run: cabal test all ${{ env.CABAL_FLAGS }} --test-options=--fail-on-focus
+      - run: cabal bench all ${{ env.CABAL_FLAGS }}
+      - run: cabal sdist all

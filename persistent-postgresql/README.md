@@ -1,6 +1,6 @@
 # `persistent-postgresql`
 
-[![Build Status](https://travis-ci.org/yesodweb/persistent-postgresql.svg?branch=master)](https://travis-ci.org/yesodweb/persistent-postgresql) [![Hackage](https://img.shields.io/hackage/v/persistent-postgresql.svg)] ![Hackage-Deps](https://img.shields.io/hackage-deps/v/persistent-postgresql.svg)
+[![CI](https://github.com/yesodweb/persistent/actions/workflows/haskell.yml/badge.svg?branch=master)](https://github.com/yesodweb/persistent/actions/workflows/haskell.yml) [![Hackage](https://img.shields.io/hackage/v/persistent-postgresql.svg)] ![Hackage-Deps](https://img.shields.io/hackage-deps/v/persistent-postgresql.svg)
 
 A backend for the `persistent` database library for the PostgreSQL database server.
 
