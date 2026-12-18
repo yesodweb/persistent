@@ -1,5 +1,16 @@
 # Changelog for persistent-mysql
 
+## Unreleased
+
+* [#1648](https://github.com/yesodweb/persistent/pull/1648)
+    * Fix an intermittent test failure when MySQL rounds a `TIME` value to
+      `24:00:00`. Cover rounding at half seconds and midnight.
+
+##  2.13.1.6
+
+* [#1610](https://github.com/yesodweb/persistent/pull/1610)
+    * Added `NoAction` as a `CascadeAction` 
+
 ##  2.13.1.5
 
 * [#1526](https://github.com/yesodweb/persistent/pull/1526)

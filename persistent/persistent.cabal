@@ -1,5 +1,5 @@
 name:               persistent
-version:            2.16.0.0
+version:            2.18.1.0
 license:            MIT
 license-file:       LICENSE
 author:             Michael Snoyman <michael@snoyman.com>
@@ -23,7 +23,7 @@ extra-source-files:
 library
   default-language:   Haskell2010
   build-depends:
-      aeson                 >=1.0      && <2.3
+      aeson                 >=1.0      && <2.4
     , attoparsec
     , attoparsec-aeson      >=2.1.0.0  && <2.3
     , base                  >=4.11.1.0 && <5
@@ -44,8 +44,9 @@ library
     , resource-pool         >=0.2.3
     , resourcet             >=1.1.10
     , scientific
+    , semigroupoids
     , silently
-    , template-haskell      >=2.13     && <2.24
+    , template-haskell      >=2.13     && <2.25
     , text                  >=1.2
     , th-lift-instances     >=0.1.14   && <0.2
     , time                  >=1.6
@@ -80,10 +81,11 @@ library
     Database.Persist.Names
     Database.Persist.PersistValue
     Database.Persist.Quasi
-    Database.Persist.Quasi.PersistSettings
-    Database.Persist.Quasi.PersistSettings.Internal
     Database.Persist.Quasi.Internal
     Database.Persist.Quasi.Internal.ModelParser
+    Database.Persist.Quasi.Internal.TypeParser
+    Database.Persist.Quasi.PersistSettings
+    Database.Persist.Quasi.PersistSettings.Internal
     Database.Persist.Sql
     Database.Persist.Sql.Migration
     Database.Persist.Sql.Types.Internal
