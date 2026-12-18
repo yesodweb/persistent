@@ -1,0 +1,16 @@
+snapshot: lts-24.56 # GHC 9.10.3
+
+packages:
+- ./persistent
+- ./persistent-sqlite
+- ./persistent-test
+- ./persistent-mongoDB
+# Warning: The Haskell mysql package (a dependency) does not support Windows, unpatched:
+- ./persistent-mysql
+- ./persistent-postgresql
+- ./persistent-redis
+- ./persistent-qq
+
+extra-deps:
+# lts-24.56 omits postgresql-simple-interval (a dependency of persistent-postgresql):
+- postgresql-simple-interval-1.0.1.2@sha256:437e6a7b3a2985ebfffdb3312bb35043f25eefe592096439e209cf8ca9efa4cc,1922
