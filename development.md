@@ -79,16 +79,18 @@ To test a specific package, you'll pass the package names instead of `all`.
 # Continuous integration
 
 The [CI workflow](.github/workflows/haskell.yml) builds, tests, benchmarks,
-and creates source distributions for each supported GHC version. The newest
-compiler also tests newer database versions. The [Restyled workflow](.github/workflows/restyled.yml)
-checks formatting on pull requests.
+and creates source distributions for each GHC version in the matrix. The
+newest compiler tests newer PostgreSQL and MySQL versions. MongoDB stays
+on 5.0 until the Haskell driver [handles query offsets on newer servers](https://github.com/mongodb-haskell/mongodb/issues/160).
+The [Restyled workflow](.github/workflows/restyled.yml) checks formatting
+on pull requests.
 
 CI runs when a pull request opens, reopens, or gets new commits, and on pushes
 to `master`. Maintainers can run CI manually from the
 [Actions tab](https://github.com/yesodweb/persistent/actions/workflows/haskell.yml).
 If a fork's run is waiting for approval, review the proposed changes before
-approving it. GitHub marks an unapproved run as failed after 30 days, even if
-no jobs started.
+approving it. GitHub [marks an unapproved run as failed after 30 days](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/approve-runs-from-forks),
+even if no jobs started.
 
 # Testing Backends
 

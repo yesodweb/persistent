@@ -33,12 +33,11 @@ jobs:
           - "9.10"
           - "9.12"
           - "9.14"
-        # Exercise the newest servers on one compiler alongside the previous majors.
+        # Exercise the newer SQL servers on one compiler alongside the previous majors.
         include:
           - ghc: "9.14"
             postgres: "19"
             mysql: "9.7"
-            mongo: "9.0"
 
     services:
       postgres:
@@ -109,9 +108,11 @@ jobs:
       - run: cabal build all ${{ env.CABAL_FLAGS }}
 
       # Start MongoDB after the memory-intensive build. The tests connect only once.
+      # mongoDB 2.7.1.4 drops query offsets on servers >= 6.0.
+      # https://github.com/mongodb-haskell/mongodb/issues/160
       - name: Start MongoDB and wait for a successful ping
         run: |
-          docker run --detach --name mongodb --publish 127.0.0.1:27017:27017 mongo:${{ matrix.mongo || '8.0' }}
+          docker run --detach --name mongodb --publish 127.0.0.1:27017:27017 mongo:5.0
           for _ in {1..30}; do
             if docker exec mongodb mongosh --quiet --eval 'db.adminCommand({ping: 1})'; then
               exit 0
