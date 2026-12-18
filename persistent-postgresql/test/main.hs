@@ -24,6 +24,7 @@ import Data.Time
 import Test.QuickCheck
 
 import qualified ArrayAggTest
+import qualified ArrayTest
 import qualified CompositeTest
 import qualified CustomConstraintTest
 import qualified CustomPersistFieldTest
@@ -143,6 +144,7 @@ main = do
             , ForeignKey.compositeMigrate
             , MigrationTest.migrationMigrate
             , PgIntervalTest.pgIntervalMigrate
+            , ArrayTest.migrate
             , UpsertWhere.upsertWhereMigrate
             , ImplicitUuidSpec.implicitUuidMigrate
             ]
@@ -225,4 +227,5 @@ main = do
         UpsertWhere.specs
         PgIntervalTest.specs
         ArrayAggTest.specs
+        ArrayTest.specs
         GeneratedColumnTestSQL.specsWith runConnAssert
