@@ -58,6 +58,7 @@ import Data.ByteString (ByteString)
 import qualified Data.ByteString.Lazy as BSL
 import Data.Conduit
 import qualified Data.Conduit.List as CL
+import Data.Digest.Pure.SHA (sha256, showDigest)
 import Data.Either (partitionEithers)
 import Data.Fixed (Pico)
 import Data.Function (on)
@@ -1766,35 +1767,34 @@ putManySql' (filter isFieldNotGenerated -> fields) ent n = q
             , Util.commaSeparated updates
             ]
 
--- | Generate the default foreign key constraint name for a given source table and
--- source column name, truncated to fit MySQL's 64 character identifier limit.
---
--- MySQL, unlike Postgres, does not silently truncate identifiers that are too long;
--- it raises an error instead (\"Identifier name ... is too long\"). Without this,
--- persistent would suggest foreign key constraint names that MySQL simply refuses to
--- create. This mirrors the truncation approach @persistent-postgresql@ already uses
--- for the same underlying problem, just with MySQL's 64 character limit instead of
--- Postgres' 63.
-refName :: EntityNameDB -> FieldNameDB -> ConstraintNameDB
-refName (EntityNameDB table) (FieldNameDB column) =
-    let
-        overhead = T.length $ T.concat ["_", "_fkey"]
-        (fromTable, fromColumn) = shortenNames overhead (T.length table, T.length column)
-     in
-        ConstraintNameDB $
-            T.concat [T.take fromTable table, "_", T.take fromColumn column, "_fkey"]
+-- MySQL limits constraint names to 64 characters and requires foreign key
+-- names to be unique across the database. Keep the digest stable: migrations
+-- use the same name when looking up constraints in existing schemas.
+shortenForeignKeyName :: EntityNameDB -> ConstraintNameDB -> ConstraintNameDB
+shortenForeignKeyName (EntityNameDB table) original@(ConstraintNameDB name)
+    | T.length name <= 64 = original
+    | otherwise =
+        ConstraintNameDB $ T.take (64 - 1 - T.length suffix) name <> "_" <> suffix
   where
-    maximumIdentifierLength :: Int
-    maximumIdentifierLength = 64
-
-    shortenNames :: Int -> (Int, Int) -> (Int, Int)
-    shortenNames overhead (x, y)
-        | x + y + overhead <= maximumIdentifierLength = (x, y)
-        | x > y = shortenNames overhead (x - 1, y)
-        | otherwise = shortenNames overhead (x, y - 1)
+    -- NUL cannot occur in a MySQL identifier, so it separates the inputs
+    -- even when table and field names themselves contain underscores.
+    input = T.encodeUtf8 (table <> "\0" <> name)
+    suffix = T.pack $ take 16 $ showDigest $ sha256 $ BSL.fromStrict input
 
 mysqlMkColumns
     :: [EntityDef] -> EntityDef -> ([Column], [UniqueDef], [ForeignDef])
 mysqlMkColumns allDefs t =
-    mkColumns allDefs t $
-        setBackendSpecificForeignKeyName refName emptyBackendSpecificOverrides
+    (columns, uniques, map shortenDeclaredForeignKey foreigns)
+  where
+    (columns, uniques, foreigns) =
+        mkColumns allDefs t $
+            setBackendSpecificForeignKeyName implicitName emptyBackendSpecificOverrides
+    implicitName table (FieldNameDB column) =
+        shortenForeignKeyName table $
+            ConstraintNameDB $
+                unEntityNameDB table <> "_" <> column <> "_fkey"
+    shortenDeclaredForeignKey fk =
+        fk
+            { foreignConstraintNameDBName =
+                shortenForeignKeyName (getEntityDBName t) (foreignConstraintNameDBName fk)
+            }

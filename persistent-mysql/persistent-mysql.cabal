@@ -43,6 +43,7 @@ library
     , persistent     >=2.18   && <3
     , resource-pool
     , resourcet      >=1.1
+    , SHA
     , text           >=1.2
     , transformers   >=0.5
     , unliftio-core

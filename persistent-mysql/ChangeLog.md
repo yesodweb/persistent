@@ -1,6 +1,11 @@
 # Changelog for persistent-mysql
 
-## Unreleased
+## 2.13.1.7
+
+* [#1633](https://github.com/yesodweb/persistent/pull/1633)
+    * Shorten generated foreign key names longer than 64 characters, including
+      those generated for `Foreign` declarations. A stable hash distinguishes
+      long names with the same prefix.
 
 * [#1648](https://github.com/yesodweb/persistent/pull/1648)
     * Fix an intermittent test failure when MySQL rounds a `TIME` value to
