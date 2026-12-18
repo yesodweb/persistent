@@ -199,6 +199,24 @@ cleanDB = do
 
 spec :: Spec
 spec = describe "MigrationSpec" $ do
+    it "keeps foreign keys for both names of a table in the current schema" $ runConnAssert $ do
+        rawExecute "SET LOCAL search_path TO foo" []
+        rawExecute
+            "CREATE TABLE batch_self (id INT PRIMARY KEY, parent INT REFERENCES batch_self)"
+            []
+        getter <- getStmtGetter
+        let
+            plain = QualifiedEntityName Nothing (EntityNameDB "batch_self")
+            named = plain{qualifiedSchema = Just $ SchemaNameDB "foo"}
+        Right (SchemaState state) <- liftIO $ collectSchemaState getter [plain, named]
+        forM_ [plain, named] $ \name -> do
+            let
+                targets = do
+                    EntityExists entity <- Map.lookup name state
+                    (_, refs) <- Map.lookup (FieldNameDB "parent") (essColumns entity)
+                    pure $ map columnReferenceTarget $ Set.toList refs
+            targets `shouldBe` Just [named]
+
     it "distinguishes same-named tables and their constraints in a single batch" $ runConnAssert $ do
         rawExecute "CREATE TABLE batch_test (key_a INT PRIMARY KEY)" []
         rawExecute

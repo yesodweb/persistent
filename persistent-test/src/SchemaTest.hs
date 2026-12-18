@@ -1,3 +1,4 @@
+{-# LANGUAGE TypeOperators #-}
 {-# LANGUAGE UndecidableInstances #-}
 
 module SchemaTest
@@ -7,6 +8,7 @@ module SchemaTest
     , crossSchemaMigration
     ) where
 
+import qualified Data.Text as T
 import Init
 
 -- Different primary keys make it possible to detect a lookup in the wrong schema.
@@ -83,6 +85,15 @@ crossSchemaSpecsWith runDb = describe "cross-schema foreign keys" $ do
     it "preserves implicit and explicit references on a second migration" $ runDb $ do
         again <- getMigration crossSchemaMigration
         liftIO $ again @?= []
+    it "replaces a foreign key when only the target schema changes" $ runDb $ do
+        let
+            parent = setEntitySchema Nothing $ entityDef (Proxy :: Proxy CrossParent)
+            child = entityDef (Proxy :: Proxy CrossChild)
+            replacesKey [dropKey, addKey] =
+                " DROP " `T.isInfixOf` dropKey && " REFERENCES " `T.isInfixOf` addKey
+            replacesKey _ = False
+        plan <- getMigration $ migrate [parent, child] child
+        liftIO $ plan `shouldSatisfy` replacesKey
     it "accepts references to rows in another schema" $ runDb $ do
         parent <- insert $ CrossParent 1
         child <- insert $ CrossChild parent
