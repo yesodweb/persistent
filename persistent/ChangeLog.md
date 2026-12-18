@@ -2,8 +2,10 @@
 
 # 2.18.1.1 (unreleased)
 * [#1651](https://github.com/yesodweb/persistent/pull/1651)
-    * Fix the foreign target reported by `fieldReference` for shared primary
-      keys declared with `Id ParentId` or `Id (Key Parent)`.
+    * `fieldReference` now reports the parent entity for shared primary keys
+      declared with `Id ParentId` or `Id (Key Parent)`. Qualified scalar IDs
+      keep their owning entity as the reference. Rerunning a MySQL migration
+      leaves the shared primary key’s SQL constraints unchanged.
 * [#1429](https://github.com/yesodweb/persistent/pull/1429)
     * Fix the Template Haskell test for an explicit `Id Int` field on 32-bit
       platforms, where the expected SQL type is `SqlInt32`.

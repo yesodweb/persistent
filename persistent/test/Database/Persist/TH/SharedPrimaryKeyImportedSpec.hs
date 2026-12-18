@@ -27,6 +27,7 @@ import Language.Haskell.TH
 import Test.Hspec
 
 import Database.Persist.TH.SharedPrimaryKeySpec (User, UserId)
+import qualified Database.Persist.TH.SharedPrimaryKeySpec as Imported
 
 mkPersistWith
     sqlSettings
@@ -36,6 +37,15 @@ mkPersistWith
 ProfileX
     Id      UserId
     email   String
+
+QualifiedProfile
+    Id Imported.UserId
+
+External
+    name String
+
+ScalarProfile
+    Id Imported.ExternalId
 
 |]
 
@@ -61,6 +71,14 @@ spec = describe "Shared Primary Keys Imported" $ do
                             SqlOther "Composite Key"
             getSqlType (Proxy @User)
                 `shouldBe` getSqlType (Proxy @ProfileX)
+
+    it "recognizes a qualified entity key" $ do
+        fieldReference (persistFieldDef QualifiedProfileId)
+            `shouldBe` ForeignRef (EntityNameHS "User")
+
+    it "keeps a qualified scalar ID distinct from a local entity key" $ do
+        fieldReference (persistFieldDef ScalarProfileId)
+            `shouldBe` ForeignRef (EntityNameHS "ScalarProfile")
 
     describe "foreign reference should work" $ do
         it "should have a foreign reference" $ do

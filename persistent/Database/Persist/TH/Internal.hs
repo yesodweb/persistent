@@ -339,7 +339,7 @@ liftAndFixKeys mps emEntities entityMap unboundEnt =
                 { entityFields =
                     $(ListE <$> traverse combinedFixFieldDef fields)
                 , entityId =
-                    $(fixPrimarySpec mps entityMap unboundEnt)
+                    $(fixPrimarySpec mps unboundEnt)
                 , entityForeigns =
                     $(fixUnboundForeignDefs (unboundForeignDefs unboundEnt))
                 }
@@ -493,7 +493,7 @@ liftAndFixKeys mps emEntities entityMap unboundEnt =
         FieldDef _x _ _ _ _ _ _ _ _ _ _ =
             error "need to update this record wildcard match"
         (fieldRef', sqlTyp') =
-            case extractForeignRef entityMap unboundFieldType of
+            case extractForeignRef entityMap ufd of
                 Just targetTable ->
                     let
                         targetTableQualified =
@@ -547,11 +547,14 @@ getFieldDef :: FieldNameHS -> FieldStore -> Maybe UnboundFieldDef
 getFieldDef fieldNameHS fs =
     M.lookup fieldNameHS (fieldStoreMap fs)
 
-extractForeignRef :: EntityMap -> FieldType -> Maybe EntityNameHS
-extractForeignRef entityMap fieldTyp = do
-    refName <- guessReference fieldTyp
+extractForeignRef :: EntityMap -> UnboundFieldDef -> Maybe EntityNameHS
+extractForeignRef entityMap fieldDef = do
+    refName <- guessFieldReference fieldDef
     ent <- M.lookup refName entityMap
     pure $ entityHaskell $ unboundEntityDef ent
+
+guessFieldReference :: UnboundFieldDef -> Maybe EntityNameHS
+guessFieldReference = guessReference . unboundFieldType
 
 guessReference :: FieldType -> Maybe EntityNameHS
 guessReference ft =
@@ -610,12 +613,22 @@ mkDefaultKey mps pk unboundHaskellName =
             maybe id addFieldAttr (FieldAttrMaxlen <$> iidMaxLen iid) $
                 mkAutoIdField' pk unboundHaskellName (iidFieldSqlType iid)
 
+-- Let GHC expand type synonyms before deciding whether an explicit Id is a key.
+class PrimaryKeyReference key where
+    primaryKeyReference :: Proxy key -> EntityNameHS -> ReferenceDef
+
+instance {-# OVERLAPPABLE #-} PrimaryKeyReference key where
+    primaryKeyReference _ = ForeignRef
+
+instance (PersistEntity parent) => PrimaryKeyReference (Key parent) where
+    primaryKeyReference _ _ =
+        ForeignRef $ getEntityHaskellName $ entityDef (Proxy :: Proxy parent)
+
 fixPrimarySpec
     :: MkPersistSettings
-    -> EntityMap
     -> UnboundEntityDef
     -> Q Exp
-fixPrimarySpec mps entityMap unboundEnt = do
+fixPrimarySpec mps unboundEnt = do
     case unboundPrimarySpec unboundEnt of
         DefaultKey pk ->
             lift $
@@ -623,10 +636,14 @@ fixPrimarySpec mps entityMap unboundEnt = do
                     mkDefaultKey mps pk unboundHaskellName
         SurrogateKey uid -> do
             let
+                entNameHS =
+                    getUnboundEntityNameHS unboundEnt
                 fieldTyp =
-                    fromMaybe (mkKeyConType unboundHaskellName) (unboundIdType uid)
-                targetName =
-                    fromMaybe unboundHaskellName (extractForeignRef entityMap fieldTyp)
+                    fromMaybe (mkKeyConType entNameHS) (unboundIdType uid)
+                reference =
+                    case unboundIdType uid of
+                        Nothing -> lift (ForeignRef entNameHS)
+                        Just typ -> [|primaryKeyReference (Proxy :: Proxy $(pure (ftToType typ))) entNameHS|]
             [|
                 EntityIdField
                     FieldDef
@@ -641,7 +658,7 @@ fixPrimarySpec mps entityMap unboundEnt = do
                         , fieldStrict =
                             False
                         , fieldReference =
-                            ForeignRef targetName
+                            $(reference)
                         , fieldAttrs =
                             unboundIdAttrs uid
                         , fieldComments =
@@ -689,7 +706,7 @@ defaultSqlTypeExp emEntities entityMap field =
         Left (Just (FTKeyCon ty)) ->
             SqlTypeExp (FTTypeCon Nothing ty)
         Left Nothing ->
-            case extractForeignRef entityMap ftype of
+            case extractForeignRef entityMap field of
                 Just refName ->
                     case M.lookup refName entityMap of
                         Nothing ->
@@ -1584,7 +1601,7 @@ maybeIdType mps entityMap fieldDef mbackend mnull =
                 maybeNullable fieldDef
     idType =
         fromMaybe (ftToType $ unboundFieldType fieldDef) $ do
-            typ <- extractForeignRef entityMap (unboundFieldType fieldDef)
+            typ <- extractForeignRef entityMap fieldDef
             guard ((mpsGeneric mps))
             pure $
                 ConT ''Key
@@ -2694,7 +2711,7 @@ mkFields
     :: MkPersistSettings -> EntityMap -> UnboundEntityDef -> Q EntityFieldsTH
 mkFields mps entityMap entDef =
     EntityFieldsTH
-        <$> mkIdField mps entityMap entDef
+        <$> mkIdField mps entDef
         <*> mapM (mkField mps entityMap entDef) (getUnboundFieldDefs entDef)
 
 mkUniqueKeyInstances :: MkPersistSettings -> UnboundEntityDef -> Q [Dec]
@@ -3344,9 +3361,8 @@ mkField mps entityMap et fieldDef = do
   where
     name = filterConName mps et fieldDef
 
-mkIdField
-    :: MkPersistSettings -> EntityMap -> UnboundEntityDef -> Q EntityFieldTH
-mkIdField mps entityMap ued = do
+mkIdField :: MkPersistSettings -> UnboundEntityDef -> Q EntityFieldTH
+mkIdField mps ued = do
     let
         entityName =
             getUnboundEntityNameHS ued
@@ -3361,7 +3377,7 @@ mkIdField mps entityMap ued = do
         name =
             filterConName' mps entityName (FieldNameHS "Id")
     clause <-
-        fixPrimarySpec mps entityMap ued
+        fixPrimarySpec mps ued
     pure
         EntityFieldTH
             { entityFieldTHCon =
