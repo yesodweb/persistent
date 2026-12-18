@@ -26,6 +26,8 @@ import Database.Persist.Sql.Util
 import Database.Persist.TH
 import Test.Hspec
 
+type ExternalId = Int
+
 share
     [mkPersist sqlSettings]
     [persistLowerCase|
@@ -40,6 +42,9 @@ Profile
 Profile2
     Id      (Key User)
     email   String
+
+ExplicitProfile
+    Id UserId reference=legacy_user constraint=explicit_user_fk
 
 DayKeyTable
     Id Day
@@ -102,6 +107,24 @@ spec = describe "Shared Primary Keys" $ do
                 `shouldBe` sqlType (Proxy @UserId)
         testSqlTypeEquivalent (Proxy @Profile2)
 
+        it "references User through its Id (Key User) field" $ do
+            fieldReference (persistFieldDef Profile2Id)
+                `shouldBe` ForeignRef (EntityNameHS "User")
+
+    it "preserves explicit SQL references on shared primary keys" $ do
+        let
+            profile = entityDef (Proxy @ExplicitProfile)
+            (columns, _, _) =
+                mkColumns
+                    [entityDef (Proxy @User), profile]
+                    profile
+                    emptyBackendSpecificOverrides
+        [ (crTableName ref, crConstraintName ref)
+          | col <- columns
+          , Just ref <- [cReference col]
+          ]
+            `shouldBe` [(EntityNameDB "legacy_user", ConstraintNameDB "explicit_user_fk")]
+
     describe "getEntityId FieldDef" $ do
         it "should match underlying primary key" $ do
             getSqlType (Proxy @User)
@@ -109,6 +132,10 @@ spec = describe "Shared Primary Keys" $ do
 
     describe "DayKeyTable" $ do
         testSqlTypeEquivalent (Proxy @DayKeyTable)
+
+        it "keeps the owning entity as the reference for a scalar Id" $ do
+            fieldReference (persistFieldDef DayKeyTableId)
+                `shouldBe` ForeignRef (EntityNameHS "DayKeyTable")
 
         it "sqlType has Day type" $ do
             sqlType (Proxy @Day)

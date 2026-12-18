@@ -50,6 +50,15 @@ RecurringInternationalPaymentInstruction
     Foreign FinancialInstitution settlementAccountReference settlementAccount
 |]
 
+share
+    [mkPersist sqlSettings, mkMigrate "sharedPrimaryKeyMigrate"]
+    [persistLowerCase|
+SharedKeyParent
+    name Text
+SharedKeyChild
+    Id SharedKeyParentId
+|]
+
 clean :: (MonadUnliftIO m) => SqlPersistT m ()
 clean = do
     rawExecute "drop table custom_constraint3" []
@@ -58,6 +67,13 @@ clean = do
 
 specs :: (MonadUnliftIO m, MonadFail m) => RunDb SqlBackend m -> Spec
 specs runDb = do
+    describe "shared primary key" $ before_ (runDb cleanSharedKeys) $ after_ (runDb cleanSharedKeys) $ do
+        it "leaves the ID unconstrained on both migration passes" $ runDb $ do
+            void $ runMigrationSilent sharedPrimaryKeyMigrate
+            insertKey (SharedKeyChildKey (toSqlKey 1)) SharedKeyChild
+            remaining <- getMigration sharedPrimaryKeyMigrate
+            liftIO $ remaining `shouldBe` []
+
     describe "custom constraint used in migration" $ before_ (runDb $ void $ runMigrationSilent customConstraintMigrate) $ after_ (runDb clean) $ do
         it "custom constraint is actually created" $ runDb $ do
             void $ runMigrationSilent customConstraintMigrate -- run a second time to ensure the constraint isn't dropped
@@ -128,6 +144,10 @@ specs runDb = do
                     remaining <- getMigration longForeignKeyMigrate
                     liftIO $ remaining `shouldBe` []
   where
+    cleanSharedKeys = do
+        rawExecute "DROP TABLE IF EXISTS shared_key_child" []
+        rawExecute "DROP TABLE IF EXISTS shared_key_parent" []
+
     cleanLongForeignKeys = do
         rawExecute "DROP TABLE IF EXISTS recurring_international_payment_instruction" []
         rawExecute "DROP TABLE IF EXISTS financial_institution" []
