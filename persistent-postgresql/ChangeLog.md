@@ -1,6 +1,6 @@
 # Changelog for persistent-postgresql
 
-# 2.14.3.1 (unreleased)
+# 2.14.3.1
 
 * [#1375](https://github.com/yesodweb/persistent/pull/1375)
   * Fix `FormatError` for literal question marks in SQL strings, including
