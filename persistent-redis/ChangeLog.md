@@ -1,7 +1,7 @@
-## Unreleased
+## 2.13.0.3
 
 * [#1621](https://github.com/yesodweb/persistent/pull/1621)
-    * Fix typo in function name
+    * Correct the spelling of the internal Redis value parser.
 
 ### 2.13.0.2
 

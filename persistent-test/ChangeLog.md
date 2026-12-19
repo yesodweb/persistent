@@ -1,4 +1,8 @@
-## Unreleased changes
+# 2.13.2.2
+
+* [#1375](https://github.com/yesodweb/persistent/pull/1375)
+  * Add shared regression tests for literal question marks alongside SQL parameters
+    and entity placeholders.
 
 # 2.13.2.1
 * [#1610](https://github.com/yesodweb/persistent/pull/1610)

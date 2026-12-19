@@ -1,5 +1,5 @@
 name:          persistent-redis
-version:       2.13.0.2
+version:       2.13.0.3
 license:       BSD3
 license-file:  LICENSE
 author:        Pavel Ryzhov <paul@paulrz.cz>
@@ -11,6 +11,8 @@ cabal-version: >=1.10
 maintainer:    Pavel Ryzhov <paul@paulrz.cz>
 build-type:    Simple
 bug-reports:   https://github.com/yesodweb/persistent/issues
+
+extra-source-files: ChangeLog.md
 
 source-repository head
   type:     git

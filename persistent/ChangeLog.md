@@ -1,6 +1,6 @@
 # Changelog for persistent
 
-# 2.18.1.1 (unreleased)
+# 2.18.1.1
 * [#1375](https://github.com/yesodweb/persistent/pull/1375)
     * Keep `rawSql` from expanding `??` inside quoted text or SQL comments
       when selecting entities.
