@@ -38,10 +38,9 @@ import Database.Persist.Class (toPersistValue)
 import Database.Persist.Sql
 import Database.Persist.Sql.Raw.Internal.QQ
     ( SqlPart (..)
+    , getQueryRenderer
     , rawSqlWith
-    , renderQuery
     )
-import Database.Persist.SqlBackend (getRDBMS)
 
 class ToRow a where
     toRow :: a -> NonEmpty PersistValue
@@ -131,9 +130,9 @@ makeExpr :: TH.ExpQ -> [Token] -> TH.ExpQ
 makeExpr fun toks = do
     [|
         do
-            backend <- getRDBMS
             (sql, vals) <- $(go toks)
-            $(fun) (renderQuery backend sql) (concat vals)
+            render <- getQueryRenderer sql
+            $(fun) render (concat vals)
         |]
   where
     go :: [Token] -> TH.ExpQ
@@ -224,7 +223,7 @@ makeQQ x =
 --
 -- @since 2.9.0
 sqlQQ :: QuasiQuoter
-sqlQQ = makeQQ [|rawSqlWith|]
+sqlQQ = makeQQ [|\render -> rawSqlWith (pure . render)|]
 
 -- | Analoguous to 'Database.Persist.Sql.rawExecute'
 --

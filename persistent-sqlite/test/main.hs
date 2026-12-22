@@ -235,6 +235,17 @@ main = do
         PersistentTest.filterOrSpecs db
         ReadWriteTest.specsWith db
         RawSqlTest.specsWith db
+        describe "rawSql SQLite placeholders" $ do
+            it "selects an entity after bracketed identifiers" $ db $ do
+                person <- insertEntity $ Person "Zacarias" 93 Nothing
+                table <- getTableName (entityVal person)
+                ret <- rawSql ("SELECT 1 AS [owner's ??], 2 AS [a--b], ?? FROM " <> table) []
+                ret @== [(Single (1 :: Int), Single (2 :: Int), person)]
+            it "ends a block comment at the first closing delimiter" $ db $ do
+                person <- insertEntity $ Person "Zacarias" 93 Nothing
+                table <- getTableName (entityVal person)
+                ret <- rawSql ("SELECT /* a /* b */ ?? FROM " <> table) []
+                ret @== [person]
         UpsertTest.specsWith
             db
             UpsertTest.Don'tUpdateNull

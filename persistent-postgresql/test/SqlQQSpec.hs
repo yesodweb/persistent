@@ -1,3 +1,4 @@
+{-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE QuasiQuotes #-}
 
 module SqlQQSpec (spec) where
@@ -11,7 +12,44 @@ import qualified PersistentTestModels as Models
 import PgInit
 
 spec :: Spec
-spec = describe "sqlQQ" $ do
+spec = do
+    describe "rawSql PostgreSQL placeholders" $ do
+        it "binds a parameter after a continued escape string" $ runConnAssert $ do
+            ret <- rawSql "SELECT E'it'\n'\\'s?', ?::int" [PersistInt64 7]
+            ret @== [(Single ("it's?" :: T.Text), Single (7 :: Int))]
+        it "selects an entity after a continued escape string" $ runConnAssert $ do
+            person <- insertEntity $ Models.Person "Zacarias" 93 Nothing
+            table <- getTableName (entityVal person)
+            ret <- rawSql ("SELECT E'it' -- ?\n '\\'s', ?? FROM " <> table) []
+            ret @== [(Single ("it's" :: T.Text), person)]
+        it "respects standard_conforming_strings for entities and values" $ runConnAssert $ do
+            person <- insertEntity $ Models.Person "Zacarias" 93 Nothing
+            table <- getTableName (entityVal person)
+            rawExecute "SET LOCAL standard_conforming_strings = off" []
+            ret <- rawSql ("SELECT 'it\\'s?', ?::int, ?? FROM " <> table) [PersistInt64 7]
+            ret @== [(Single ("it's?" :: T.Text), Single (7 :: Int), person)]
+            rows <- [sqlQQ| SELECT 'it\\'s?', ?? FROM ^{Models.Person} |]
+            rows @== [(Single ("it's?" :: T.Text), person)]
+        it "rechecks the mode for a cached statement" $ runConnAssert $ do
+            -- The first -- starts a comment only when the backslash is literal.
+            let
+                sql = "SELECT 'a\\' -- ', ?::int -- end\n, ?::int"
+            rawExecute "SET LOCAL standard_conforming_strings = on" []
+            firstRows <- rawSql sql [PersistInt64 7]
+            firstRows @== [(Single ("a\\" :: T.Text), Single (7 :: Int))]
+            rawExecute "SET LOCAL standard_conforming_strings = off" []
+            secondRows <- rawSql sql [PersistInt64 3, PersistInt64 7]
+            secondRows
+                @== [(Single ("a' -- " :: T.Text), Single (3 :: Int), Single (7 :: Int))]
+        it "protects a literal question mark in rawExecute" $ runConnAssert $ do
+            rawExecute "SET LOCAL standard_conforming_strings = off" []
+            rawExecute "SET LOCAL application_name = 'it\\'s?'" []
+            result <- rawSql "SHOW application_name" []
+            result @== [Single ("it's?" :: T.Text)]
+    describe "sqlQQ" sqlQQSpec
+
+sqlQQSpec :: Spec
+sqlQQSpec = do
     it "keeps question marks in string literals" $ runConnAssert $ do
         ret <- [sqlQQ| SELECT 'hello world?' |]
         ret @== [Single (T.pack "hello world?")]

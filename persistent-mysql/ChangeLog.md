@@ -6,6 +6,8 @@
     * Preserve question marks in SQL comments and quoted names without
       consuming a parameter. An apostrophe in a comment no longer hides
       the next parameter.
+    * Respect `NO_BACKSLASH_ESCAPES` and `ANSI_QUOTES` when locating
+      entity and value placeholders, including in cached statements.
 
 ## 2.13.1.7
 

@@ -17,6 +17,12 @@ spec = describe "Sql.Raw" $ do
         it "leaves additional question marks for the driver" $
             substituteEntityPlaceholders ["a.id"] "SELECT ?? WHERE doc ?? ?"
                 `shouldBe` "SELECT a.id WHERE doc ?? ?"
+        it "treats a bare carriage return as a comment terminator only on PostgreSQL" $ do
+            let
+                render dialect = substituteEntityPlaceholdersWith dialect ["a.id"] "SELECT -- \r??\n??"
+            render (PostgreSQL True) `shouldBe` "SELECT -- \ra.id\n??"
+            render SQLite `shouldBe` "SELECT -- \r??\na.id"
+            render (MySQL False False) `shouldBe` "SELECT -- \r??\na.id"
         it "rejects queries whose only entity placeholder is quoted" $
             evaluate (substituteEntityPlaceholders ["a.id"] "SELECT '??'")
                 `shouldThrow` errorCall "rawSql: missing '??' entity placeholders (1 remaining)"
@@ -24,7 +30,7 @@ spec = describe "Sql.Raw" $ do
     describe "renderQuery" $ do
         it "keeps a comment open across an identifier splice" $
             renderQuery
-                "postgresql"
+                (PostgreSQL True)
                 [ SqlText "SELECT /* "
                 , SqlText "\"person\""
                 , SqlText " ?? */ doc @? "
@@ -34,11 +40,11 @@ spec = describe "Sql.Raw" $ do
                 ["person.id"]
                 `shouldBe` "SELECT /* \"person\" ?? */ doc @?? ?, person.id"
         it "does not manufacture an entity placeholder from an operator" $
-            evaluate (renderQuery "postgresql" [SqlText "SELECT doc ? 'key'"] ["a.id"])
+            evaluate (renderQuery (PostgreSQL True) [SqlText "SELECT doc ? 'key'"] ["a.id"])
                 `shouldThrow` errorCall "rawSql: missing '??' entity placeholders (1 remaining)"
         it "keeps existing operator escapes and generated placeholders" $
             renderQuery
-                "postgresql"
+                (PostgreSQL True)
                 [SqlText "SELECT doc ??| ARRAY['a'] AND id IN ", SqlParams "(?,?)"]
                 []
                 `shouldBe` "SELECT doc ??| ARRAY['a'] AND id IN (?,?)"
@@ -50,6 +56,12 @@ spec = describe "Sql.Raw" $ do
         it "handles escaped quotes and dollar-quoted strings" $
             escapePostgresqlPlaceholders "SELECT E'it\\'s?', $$?$$, $tag$'?$tag$, ?"
                 `shouldBe` "SELECT E'it\\'s??', $$??$$, $tag$'??$tag$, ?"
+        it "carries an escape prefix across line comments and multiple continuations" $
+            escapePostgresqlPlaceholders "SELECT e'it' -- ?\r\n  -- ?\n '\\'s'\n '\\'?', ?"
+                `shouldBe` "SELECT e'it' -- ??\r\n  -- ??\n '\\'s'\n '\\'??', ?"
+        it "leaves a subsequent ordinary string and array subscript independent" $
+            escapePostgresqlPlaceholders "SELECT E'it\\'s?',\n'a\\', ARRAY[?]"
+                `shouldBe` "SELECT E'it\\'s??',\n'a\\', ARRAY[?]"
         it "keeps comments from changing the position of parameters" $
             escapePostgresqlPlaceholders "SELECT /* don't ? /* ? */ */ ?, -- '?'\n ?"
                 `shouldBe` "SELECT /* don't ?? /* ?? */ */ ?, -- '??'\n ?"

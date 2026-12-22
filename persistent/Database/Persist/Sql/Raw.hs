@@ -15,7 +15,10 @@ import qualified Data.Text as T
 
 import Database.Persist
 import Database.Persist.Sql.Class
-import Database.Persist.Sql.Raw.Internal (substituteEntityPlaceholders)
+import Database.Persist.Sql.Raw.Internal
+    ( getSqlDialect
+    , substituteEntityPlaceholdersWith
+    )
 import Database.Persist.Sql.Types
 import Database.Persist.Sql.Types.Internal
 import Database.Persist.SqlBackend.Internal.StatementCache
@@ -230,7 +233,12 @@ rawSql
     -> [PersistValue]
     -- ^ Values to fill the placeholders.
     -> ReaderT backend m [a]
-rawSql stmt = rawSqlWith (\columns -> substituteEntityPlaceholders columns stmt)
+rawSql stmt = rawSqlWith render
+  where
+    render [] = pure stmt
+    render columns = do
+        dialect <- getSqlDialect [stmt]
+        pure $ substituteEntityPlaceholdersWith dialect columns stmt
 
 -- | Run a query that renders its own entity selection placeholders.
 -- The renderer receives the escaped column lists in result order.
@@ -238,7 +246,7 @@ rawSql stmt = rawSqlWith (\columns -> substituteEntityPlaceholders columns stmt)
 -- @since 2.18.1.2
 rawSqlWith
     :: (RawSql a, MonadIO m, BackendCompatible SqlBackend backend)
-    => ([Text] -> Text)
+    => ([Text] -> ReaderT backend m Text)
     -> [PersistValue]
     -> ReaderT backend m [a]
 rawSqlWith render = run
@@ -250,7 +258,8 @@ rawSqlWith render = run
     process = rawSqlProcessRow
 
     withStmt' colSubsts params sink = do
-        srcRes <- rawQueryRes (render colSubsts) params
+        sql <- render colSubsts
+        srcRes <- rawQueryRes sql params
         liftIO $ with srcRes (\src -> runConduit $ src .| sink)
 
     run params = do

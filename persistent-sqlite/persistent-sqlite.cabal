@@ -70,14 +70,14 @@ flag use-stat4
 library
   build-depends:
       aeson                 >=1.0
-    , base                  >=4.9     && <5
+    , base                  >=4.9      && <5
     , bytestring            >=0.10
     , conduit               >=1.2.12
     , containers            >=0.5
     , microlens-th          >=0.4.1.1
     , monad-logger          >=0.3.25
     , mtl
-    , persistent            >=2.15.2.0  && <3
+    , persistent            >=2.15.2.0 && <3
     , resource-pool
     , resourcet             >=1.1.9
     , text                  >=1.2
@@ -160,7 +160,7 @@ test-suite test
 
   ghc-options:      -Wall
   build-depends:
-      base               >=4.9 && <5
+      base               >=4.9      && <5
     , bytestring
     , conduit
     , containers
@@ -171,7 +171,7 @@ test-suite test
     , microlens
     , monad-logger
     , mtl
-    , persistent
+    , persistent         >=2.18.1.2
     , persistent-sqlite
     , persistent-test
     , QuickCheck

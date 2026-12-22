@@ -40,6 +40,7 @@ import qualified Blaze.ByteString.Builder.ByteString as BBS
 import qualified Blaze.ByteString.Builder.Char8 as BBB
 
 import Control.Arrow
+import Control.Exception (onException)
 import Control.Monad
 import Control.Monad.IO.Class (MonadIO (..))
 import Control.Monad.IO.Unlift (MonadUnliftIO)
@@ -48,7 +49,7 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT, runExceptT)
 import Control.Monad.Trans.Reader (ReaderT, runReaderT)
 import Control.Monad.Trans.Writer (runWriterT)
-import Data.IORef (newIORef)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Proxy (Proxy (..))
 
 import Data.Acquire (Acquire, mkAcquire, with)
@@ -56,6 +57,7 @@ import Data.Aeson
 import Data.Aeson.Types (modifyFailure)
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Lazy as BSL
+import Data.Char (isAlpha)
 import Data.Conduit
 import qualified Data.Conduit.List as CL
 import Data.Digest.Pure.SHA (sha256, showDigest)
@@ -81,6 +83,8 @@ import Database.Persist.Sql.Raw.Internal
     ( Fragment (..)
     , SqlDialect (MySQL)
     , fragments
+    , hasEscapedQuote
+    , setSqlDialect
     )
 import Database.Persist.Sql.Types.Internal (makeIsolationLevelStatement)
 import qualified Database.Persist.Sql.Util as Util
@@ -133,7 +137,8 @@ withMySQLConn
 withMySQLConn = withSqlConn . open'
 
 -- | Open a connection to MySQL server, initialize the 'SqlBackend' and return
--- their tuple
+-- their tuple. Set @sql_mode@ through the connection options or 'rawExecute'
+-- so the backend can track the quoting rules used by the session.
 --
 -- @since 2.12.1.0
 openMySQLConn
@@ -142,13 +147,15 @@ openMySQLConn ci logFunc = do
     conn <- MySQL.connect ci
     MySQLBase.autocommit conn False -- disable autocommit!
     smap <- newIORef mempty
+    mode <- mysqlDialect conn `onException` MySQL.close conn
+    dialect <- newIORef mode
     let
         backend =
             setConnPutManySql putManySql $
                 setConnRepsertManySql repsertManySql $
                     mkSqlBackend
                         MkSqlBackendArgs
-                            { connPrepare = prepare' conn
+                            { connPrepare = prepare' conn dialect
                             , connStmtMap = smap
                             , connInsertSql = insertSql'
                             , connClose = MySQL.close conn
@@ -168,39 +175,70 @@ openMySQLConn ci logFunc = do
                             , connLimitOffset = decorateSQLWithLimitOffset "LIMIT 18446744073709551615"
                             , connLogFunc = logFunc
                             }
-    pure (conn, backend)
+    pure (conn, setSqlDialect (readIORef dialect) backend)
 
 -- | Internal function that opens a connection to the MySQL server.
 open' :: MySQL.ConnectInfo -> LogFunc -> IO SqlBackend
 open' ci logFunc = snd <$> openMySQLConn ci logFunc
 
+-- An extra SELECT while formatting a query would change ROW_COUNT() and
+-- FOUND_ROWS(). Read the mode when connecting and after a session change.
+mysqlDialect :: MySQL.Connection -> IO SqlDialect
+mysqlDialect conn = do
+    [MySQL.Only modes] <- MySQL.query_ conn "SELECT @@SESSION.sql_mode"
+    let
+        enabled mode = elem mode (T.splitOn "," modes)
+    pure $ MySQL (enabled "NO_BACKSLASH_ESCAPES") (enabled "ANSI_QUOTES")
+
 -- | Prepare a query.  We don't support prepared statements, but
 -- we'll do some client-side preprocessing here.
-prepare' :: MySQL.Connection -> Text -> IO Statement
-prepare' conn sql = do
+prepare' :: MySQL.Connection -> IORef SqlDialect -> Text -> IO Statement
+prepare' conn dialect sql = do
     let
-        (query, params) = prepareQuery sql
+        getQuery
+            | hasEscapedQuote sql && T.any (== '?') sql = do
+                mode <- readIORef dialect
+                pure $ prepareQuery mode sql
+            | otherwise = pure $ prepareQuery (MySQL False False) sql
+        -- SET can use an expression or DEFAULT, or run via EXECUTE. A
+        -- reference to sql_mode in a regular write must not trigger a read.
+        mayChangeMode
+            | T.isInfixOf "sql_mode" lower || T.isInfixOf "execute" lower =
+                case [s | Plain s <- fragments (MySQL False False) lower, T.any isAlpha s] of
+                    "set" : _ -> True
+                    "execute" : _ -> True
+                    _ -> T.isPrefixOf "/*!" (T.stripStart lower)
+            | otherwise = False
+          where
+            lower = T.toLower sql
     return
         Statement
             { stmtFinalize = return ()
             , stmtReset = return ()
-            , stmtExecute = MySQL.execute conn query . params
-            , stmtQuery = withStmt' conn query . params
+            , stmtExecute = \vals -> do
+                (query, params) <- getQuery
+                affected <- MySQL.execute conn query (params vals)
+                when mayChangeMode $ mysqlDialect conn >>= writeIORef dialect
+                pure affected
+            , stmtQuery = \vals -> do
+                (query, params) <- liftIO getQuery
+                withStmt' conn query (params vals)
             }
 
 -- mysql-simple only recognizes single quotes. A question mark in a comment
 -- or quoted identifier would consume a value, and an apostrophe could hide
 -- the next placeholder. Restore those two characters as fixed pieces of SQL
 -- during formatting. Only placeholders in plain SQL consume caller values.
-prepareQuery :: Text -> (MySQL.Query, [PersistValue] -> [MySQL.Action])
-prepareQuery sql
+prepareQuery
+    :: SqlDialect -> Text -> (MySQL.Query, [PersistValue] -> [MySQL.Action])
+prepareQuery dialect sql
     | not (T.any (== '?') sql) || not (any needsProtection parts) =
         (query sql, map (MySQL.render . P))
     | otherwise =
         (query (T.concat (map template parts)), fill (concatMap slots parts))
   where
     query = MySQL.Query . T.encodeUtf8
-    parts = fragments MySQL sql
+    parts = fragments dialect sql
     needsProtection (Plain _) = False
     needsProtection (Verbatim s) = T.any special s
     special c = c == '?' || c == '\''

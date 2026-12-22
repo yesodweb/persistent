@@ -4,33 +4,45 @@
 -- @since 2.18.1.2
 module Database.Persist.Sql.Raw.Internal.QQ
     ( SqlPart (..)
+    , getQueryRenderer
     , renderQuery
     , rawSqlWith
     ) where
 
+import Control.Monad.IO.Class (MonadIO)
+import Control.Monad.Reader (MonadReader)
 import Data.Text (Text)
 import qualified Data.Text as T
+import Database.Persist.Class.PersistStore (BackendCompatible)
 import Database.Persist.Sql.Raw (rawSqlWith)
 import Database.Persist.Sql.Raw.Internal
+import Database.Persist.SqlBackend (SqlBackend)
 
 -- | Keep SQL text separate from the placeholders generated for bound values.
 --
 -- @since 2.18.1.2
 data SqlPart = SqlText Text | SqlParams Text
 
+getQueryRenderer
+    :: (MonadIO m, MonadReader backend m, BackendCompatible SqlBackend backend)
+    => [SqlPart] -> m ([Text] -> Text)
+getQueryRenderer parts = do
+    dialect <- getSqlDialect [s | SqlText s <- parts]
+    pure $ renderQuery dialect parts
+
 -- | Only the original @??@s can select entities. Escaping a PostgreSQL
 -- operator before expanding those placeholders would turn it into one.
 --
 -- @since 2.18.1.2
-renderQuery :: Text -> [SqlPart] -> [Text] -> Text
-renderQuery backend parts columns =
+renderQuery :: SqlDialect -> [SqlPart] -> [Text] -> Text
+renderQuery dialect parts columns =
     renderFragments escape columns (split [] parts)
   where
-    (dialect, escape) = case backend of
-        "postgresql" -> (PostgreSQL, escapeQuestionMarks)
-        "sqlite" -> (SQLite, quoteQuestionMarks)
-        "mysql" -> (MySQL, quoteQuestionMarks)
-        _ -> (PostgreSQL, id)
+    escape = case dialect of
+        PostgreSQL{} -> escapeQuestionMarks
+        SQLite -> quoteQuestionMarks
+        MySQL{} -> quoteQuestionMarks
+        Other -> id
 
     -- Scan consecutive SQL text together. A quote or comment can span
     -- a table or column splice, but a bound value must be outside both.
@@ -48,7 +60,7 @@ renderQuery backend parts columns =
     -- Without a separator, #{doc}?#{key} becomes ???? and the driver
     -- consumes both parameters as escapes.
     separate "?" (SqlText s : _)
-        | backend == "postgresql" && "?" `T.isPrefixOf` s = "? "
+        | PostgreSQL{} <- dialect, "?" `T.isPrefixOf` s = "? "
     separate s _ = s
 
 -- SQLite and MySQL treat a bare question mark as a positional parameter.

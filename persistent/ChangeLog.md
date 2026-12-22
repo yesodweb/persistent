@@ -5,6 +5,9 @@
     * Let SQL quasiquoters expand `??` entity selections before escaping
       question marks in operators. A PostgreSQL `?` operator can now
       appear before the first entity selection.
+    * Use the backend's quoting and comment rules when expanding `??`
+      in `rawSql`. This fixes entity selections after SQLite bracketed
+      identifiers, MySQL escaped quotes and non-nested block comments.
 
 # 2.18.1.1
 * [#1375](https://github.com/yesodweb/persistent/pull/1375)

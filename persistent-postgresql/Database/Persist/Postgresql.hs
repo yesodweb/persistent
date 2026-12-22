@@ -123,7 +123,12 @@ import Database.Persist.Compatible
 import qualified Data.Vault.Strict as Vault
 import Database.Persist.Postgresql.Internal
 import Database.Persist.Sql
-import Database.Persist.Sql.Raw.Internal (escapePostgresqlPlaceholders)
+import Database.Persist.Sql.Raw.Internal
+    ( SqlDialect (PostgreSQL)
+    , escapePostgresqlPlaceholdersWith
+    , hasEscapedQuote
+    , setSqlDialect
+    )
 import qualified Database.Persist.Sql.Util as Util
 import Database.Persist.SqlBackend
 import System.IO.Unsafe (unsafePerformIO)
@@ -506,7 +511,7 @@ createBackend logFunc serverVersion smap conn =
         maybe id setConnUpsertSql (upsertFunction upsertSql' serverVersion) $
             setConnInsertManySql insertManySql' $
                 maybe id setConnRepsertManySql (upsertFunction repsertManySql serverVersion) $
-                    modifyConnVault (Vault.insert underlyingConnectionKey conn) $
+                    withConnectionInfo $
                         mkSqlBackend
                             MkSqlBackendArgs
                                 { connPrepare = prepare' conn
@@ -535,17 +540,34 @@ createBackend logFunc serverVersion smap conn =
                                 , connLimitOffset = decorateSQLWithLimitOffset "LIMIT ALL"
                                 , connLogFunc = logFunc
                                 }
+  where
+    withConnectionInfo =
+        setSqlDialect (postgresqlDialect conn)
+            . modifyConnVault (Vault.insert underlyingConnectionKey conn)
+
+-- libpq tracks changes to this parameter without an extra server round trip.
+postgresqlDialect :: PG.Connection -> IO SqlDialect
+postgresqlDialect conn = PG.withConnection conn $ \raw -> do
+    setting <- LibPQ.parameterStatus raw "standard_conforming_strings"
+    pure $ PostgreSQL (setting /= Just "off")
 
 prepare' :: PG.Connection -> Text -> IO Statement
 prepare' conn sql = do
     let
-        query = PG.Query (T.encodeUtf8 $ escapePostgresqlPlaceholders sql)
+        prepare dialect = PG.Query (T.encodeUtf8 $ escapePostgresqlPlaceholdersWith dialect sql)
+        standard = prepare (PostgreSQL True)
+        legacy = prepare (PostgreSQL False)
+        getQuery
+            | hasEscapedQuote sql && T.any (== '?') sql = do
+                dialect <- postgresqlDialect conn
+                pure $ if dialect == PostgreSQL False then legacy else standard
+            | otherwise = pure standard
     return
         Statement
             { stmtFinalize = return ()
             , stmtReset = return ()
-            , stmtExecute = execute' conn query
-            , stmtQuery = withStmt' conn query
+            , stmtExecute = \vals -> getQuery >>= \query -> execute' conn query vals
+            , stmtQuery = \vals -> liftIO getQuery >>= \query -> withStmt' conn query vals
             }
 
 insertSql' :: EntityDef -> [PersistValue] -> InsertSqlResult

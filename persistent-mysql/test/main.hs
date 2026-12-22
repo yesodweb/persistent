@@ -53,6 +53,7 @@ import qualified MpsCustomPrefixTest
 import qualified MpsNoPrefixTest
 import qualified PersistUniqueTest
 import qualified PersistentTest
+import qualified PersistentTestModels as Models
 import qualified TypeLitFieldDefsTest
 
 -- FIXME: Not used... should it be?
@@ -241,6 +242,59 @@ main = do
         PersistentTest.filterOrSpecs db
         ReadWriteTest.specsWith db
         RawSqlTest.specsWith db
+        describe "rawSql MySQL placeholders" $ do
+            it "does not change ROW_COUNT() while locating placeholders" $ db $ do
+                let
+                    person = Models.Person "Zacarias" 93 Nothing :: Models.Person
+                insert_ person
+                table <- getTableName person
+                age <- getFieldName Models.PersonAge
+                rawExecute ("/* sql_mode */ UPDATE " <> table <> " SET " <> age <> " = 42") []
+                ret <- rawSql "SELECT ROW_COUNT(), 'it\\'s?', ?" [PersistInt64 7]
+                ret @== [(Single (1 :: Int), Single ("it's?" :: Text), Single (7 :: Int))]
+            it "selects an entity after backslash-escaped quotes" $ db $ do
+                person <- insertEntity $ Models.Person "Zacarias" 93 Nothing
+                table <- getTableName (entityVal person)
+                ret <- rawSql ("SELECT 'it\\'s?', \"a\\\"b\", ?? FROM " <> table) []
+                ret @== [(Single ("it's?" :: Text), Single ("a\"b" :: Text), person)]
+            it "distinguishes subtraction, hash comments and non-nested comments" $ db $ do
+                person <- insertEntity $ Models.Person "Zacarias" 93 Nothing
+                table <- getTableName (entityVal person)
+                ret <-
+                    rawSql
+                        ("SELECT 1--2, # user's ??\n /* a /* b */ ?? FROM " <> table)
+                        []
+                ret @== [(Single (3 :: Int), person)]
+            it "respects NO_BACKSLASH_ESCAPES for entities and values" $ db $ do
+                person <- insertEntity $ Models.Person "Zacarias" 93 Nothing
+                table <- getTableName (entityVal person)
+                rawExecute "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'" []
+                ret <- rawSql ("SELECT 'a\\', ?, ?? FROM " <> table) [PersistInt64 7]
+                ret @== [(Single ("a\\" :: Text), Single (7 :: Int), person)]
+                rows <-
+                    [sqlQQ| SELECT 'a\\' AS @{Models.PersonName}, ?? FROM ^{Models.Person} |]
+                rows @== [(Single ("a\\" :: Text), person)]
+            it "binds rawExecute parameters under NO_BACKSLASH_ESCAPES" $ db $ do
+                rawExecute "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'" []
+                rawExecute "SET @label = 'a\\', @n = ?" [PersistInt64 7]
+                result <- rawSql "SELECT @label, @n" []
+                result @== [(Single ("a\\" :: Text), Single (7 :: Int))]
+            it "treats double quotes as identifiers under ANSI_QUOTES" $ db $ do
+                person <- insertEntity $ Models.Person "Zacarias" 93 Nothing
+                table <- getTableName (entityVal person)
+                rawExecute "/* session */ SET @@session.sql_mode = 'ANSI_QUOTES'" []
+                ret <- rawSql ("SELECT 1 AS \"a\\\", ?, ?? FROM " <> table) [PersistInt64 7]
+                ret @== [(Single (1 :: Int), Single (7 :: Int), person)]
+            it "rechecks the mode for a cached statement" $ db $ do
+                -- The first -- starts a comment only when the backslash is literal.
+                let
+                    sql = "SELECT 'a\\' -- ', ? -- end\n, ?"
+                firstRows <- rawSql sql [PersistInt64 3, PersistInt64 7]
+                firstRows
+                    @== [(Single ("a' -- " :: Text), Single (3 :: Int), Single (7 :: Int))]
+                rawExecute "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'" []
+                secondRows <- rawSql sql [PersistInt64 7]
+                secondRows @== [(Single ("a\\" :: Text), Single (7 :: Int))]
         it "sqlQQ keeps handwritten question marks separate from bound values" $ db $ do
             let
                 value = "bound" :: Text
