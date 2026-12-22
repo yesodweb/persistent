@@ -1,5 +1,12 @@
 # Changelog for persistent-mysql
 
+## 2.13.1.8 (unreleased)
+
+* [#1656](https://github.com/yesodweb/persistent/pull/1656)
+    * Preserve question marks in SQL comments and quoted names without
+      consuming a parameter. An apostrophe in a comment no longer hides
+      the next parameter.
+
 ## 2.13.1.7
 
 * [#1633](https://github.com/yesodweb/persistent/pull/1633)

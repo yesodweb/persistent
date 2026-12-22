@@ -26,11 +26,11 @@ renderQuery :: Text -> [SqlPart] -> [Text] -> Text
 renderQuery backend parts columns =
     renderFragments escape columns (split [] parts)
   where
-    escape = case backend of
-        "postgresql" -> escapeQuestionMarks
-        "sqlite" -> quoteQuestionMarks
-        "mysql" -> quoteQuestionMarks
-        _ -> id
+    (dialect, escape) = case backend of
+        "postgresql" -> (PostgreSQL, escapeQuestionMarks)
+        "sqlite" -> (SQLite, quoteQuestionMarks)
+        "mysql" -> (MySQL, quoteQuestionMarks)
+        _ -> (PostgreSQL, id)
 
     -- Scan consecutive SQL text together. A quote or comment can span
     -- a table or column splice, but a bound value must be outside both.
@@ -40,7 +40,7 @@ renderQuery backend parts columns =
         sql acc ++ Verbatim (separate s rest) : split [] rest
 
     sql acc
-        | T.any (== '?') s = fragments (backend == "sqlite") s
+        | T.any (== '?') s = fragments dialect s
         | otherwise = [Plain s]
       where
         s = T.concat (reverse acc)

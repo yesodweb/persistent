@@ -246,6 +246,23 @@ main = do
                 value = "bound" :: Text
             ret <- [sqlQQ| SELECT ?, #{value}, 'who??' |]
             ret @== [(Single ("?" :: Text), Single value, Single ("who??" :: Text))]
+        it "sqlQQ preserves question marks in MySQL comments and quoted names" $ db $ do
+            let
+                firstValue = "what's this?" :: Text
+                secondValue = "another?" :: Text
+            ret <-
+                [sqlQQ|
+                    SELECT `who?`, #{firstValue} AS "what?" -- ?
+                    FROM (SELECT /* don't bind ? */ #{secondValue} AS `who?`) AS t
+                |]
+            ret @== [(Single secondValue, Single firstValue)]
+        it "executeQQ ignores question marks in MySQL comments" $ db $ do
+            let
+                value = 1 :: Int
+            [executeQQ| DO /* ? */ #{value} # ? |]
+        it "rawSql still binds positional parameters around MySQL comments" $ db $ do
+            ret <- rawSql "SELECT ?--1, /* ? */ ? # ?" [PersistInt64 1, PersistInt64 3]
+            ret @== [(Single (2 :: Int), Single (3 :: Int))]
         UpsertTest.specsWith
             db
             UpsertTest.Don'tUpdateNull

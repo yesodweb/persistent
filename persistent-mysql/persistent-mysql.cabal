@@ -1,5 +1,5 @@
 name:               persistent-mysql
-version:            2.13.1.7
+version:            2.13.1.8
 license:            MIT
 license-file:       LICENSE
 author:             Felipe Lessa <felipe.lessa@gmail.com>, Michael Snoyman
@@ -32,15 +32,15 @@ extra-source-files: ChangeLog.md
 library
   build-depends:
       aeson          >=1.0
-    , base           >=4.9    && <5
+    , base           >=4.9      && <5
     , blaze-builder
     , bytestring     >=0.10.8
     , conduit        >=1.2.12
     , containers     >=0.5
     , monad-logger
-    , mysql          >=0.2.1  && <0.3
-    , mysql-simple   >=0.4.7  && <0.5
-    , persistent     >=2.18   && <3
+    , mysql          >=0.2.1    && <0.3
+    , mysql-simple   >=0.4.7    && <0.5
+    , persistent     >=2.18.1.2 && <3
     , resource-pool
     , resourcet      >=1.1
     , SHA

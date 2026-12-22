@@ -8,13 +8,14 @@ module Database.Persist.Sql.Raw.Internal
     , renderFragments
     , escapeQuestionMarks
     , Fragment (..)
+    , SqlDialect (..)
     , fragments
     ) where
 
 import Control.Applicative ((<|>))
 import Control.Monad (guard, void)
 import qualified Data.Attoparsec.Text as A
-import Data.Char (isAlphaNum)
+import Data.Char (isAlphaNum, isSpace)
 import Data.Text (Text)
 import qualified Data.Text as T
 
@@ -22,7 +23,7 @@ import qualified Data.Text as T
 -- remaining @??@s may be escaped operators for the database driver.
 substituteEntityPlaceholders :: [Text] -> Text -> Text
 substituteEntityPlaceholders [] sql = sql
-substituteEntityPlaceholders columns sql = renderFragments id columns (fragments False sql)
+substituteEntityPlaceholders columns sql = renderFragments id columns (fragments PostgreSQL sql)
 
 -- | Expand entity placeholders and escape the remaining plain SQL. Quoted
 -- text, generated parameters and the column lists pass through unchanged.
@@ -50,7 +51,7 @@ renderFragments escape columns = T.concat . go columns
 escapePostgresqlPlaceholders :: Text -> Text
 escapePostgresqlPlaceholders sql
     | not (T.any (== '?') sql) = sql
-    | otherwise = T.concat $ map escape (fragments False sql)
+    | otherwise = T.concat $ map escape (fragments PostgreSQL sql)
   where
     escape (Verbatim s) = escapeQuestionMarks s
     escape (Plain s) = s
@@ -70,13 +71,18 @@ escapeQuestionMarks s
 -- @since 2.18.1.2
 data Fragment = Plain Text | Verbatim Text
 
+-- | Quoting and comment conventions for recognizing SQL placeholders.
+--
+-- @since 2.18.1.2
+data SqlDialect = PostgreSQL | SQLite | MySQL deriving (Eq)
+
 -- | A quote in a comment or an identifier must not hide a placeholder.
 -- Square brackets quote identifiers in SQLite, but may contain SQL
 -- expressions in PostgreSQL array subscripts.
 --
 -- @since 2.18.1.2
-fragments :: Bool -> Text -> [Fragment]
-fragments bracketQuotes sql =
+fragments :: SqlDialect -> Text -> [Fragment]
+fragments dialect sql =
     case A.parseOnly (A.many' fragment <* A.endOfInput) sql of
         Right parts -> parts
         Left _ -> [Plain sql]
@@ -91,25 +97,37 @@ fragments bracketQuotes sql =
     isIdentifier c = isAlphaNum c || c == '_' || c == '$'
     isPunctuation c =
         not
-            (isIdentifier c || c `elem` ("'\"`-/" :: String) || (bracketQuotes && c == '['))
+            ( isIdentifier c
+                || c `elem` ("'\"`-/" :: String)
+                || (dialect == SQLite && c == '[')
+                || (dialect == MySQL && c == '#')
+            )
 
     quoted =
-        A.string "--" *> A.skipWhile (not . A.isEndOfLine)
+        A.string "--" *> dashComment
+            <|> guard (dialect == MySQL) *> A.char '#' *> lineComment
             <|> A.string "/*" *> blockComment
-            <|> A.char '$' *> dollarQuote
-            <|> A.asciiCI "E'" *> stringLiteral True
-            <|> A.char '\'' *> stringLiteral False
-            <|> A.char '"' *> untilChar '"'
+            <|> guard (dialect == PostgreSQL) *> A.char '$' *> dollarQuote
+            <|> guard (dialect == PostgreSQL) *> A.asciiCI "E'" *> stringLiteral '\'' True
+            <|> A.char '\'' *> stringLiteral '\'' (dialect == MySQL)
+            <|> A.char '"' *> stringLiteral '"' (dialect == MySQL)
             <|> A.char '`' *> untilChar '`'
-            <|> guard bracketQuotes *> A.char '[' *> untilChar ']'
+            <|> guard (dialect == SQLite) *> A.char '[' *> untilChar ']'
+
+    lineComment = A.skipWhile (not . A.isEndOfLine)
+    -- In MySQL, e.g. 1--2 is subtraction.
+    dashComment = do
+        next <- A.peekChar
+        guard (dialect /= MySQL || maybe True isSpace next)
+        lineComment
 
     untilChar c = A.skipWhile (/= c) *> (A.endOfInput <|> void (A.char c))
-    stringLiteral backslashes = do
-        A.skipWhile (\c -> c /= '\'' && not (backslashes && c == '\\'))
+    stringLiteral quote backslashes = do
+        A.skipWhile (\c -> c /= quote && not (backslashes && c == '\\'))
         A.endOfInput
-            <|> (A.string "''" *> stringLiteral backslashes)
-            <|> void (A.char '\'')
-            <|> (A.char '\\' *> (A.endOfInput <|> (A.anyChar *> stringLiteral backslashes)))
+            <|> (A.char quote *> A.char quote *> stringLiteral quote backslashes)
+            <|> void (A.char quote)
+            <|> (A.char '\\' *> (A.endOfInput <|> (A.anyChar *> stringLiteral quote backslashes)))
 
     -- PostgreSQL dollar-quoted strings use their opening tag verbatim.
     dollarQuote = do
@@ -128,5 +146,5 @@ fragments bracketQuotes sql =
         -- backtrack through each possible nesting of the remaining input.
         A.endOfInput
             <|> void (A.string "*/")
-            <|> (A.string "/*" *> blockComment *> blockComment)
+            <|> (guard (dialect == PostgreSQL) *> A.string "/*" *> blockComment *> blockComment)
             <|> (A.anyChar *> blockComment)

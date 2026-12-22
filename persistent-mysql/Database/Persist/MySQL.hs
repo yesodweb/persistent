@@ -62,7 +62,6 @@ import Data.Digest.Pure.SHA (sha256, showDigest)
 import Data.Either (partitionEithers)
 import Data.Fixed (Pico)
 import Data.Function (on)
-import Data.Int (Int64)
 import Data.List (find, groupBy, intercalate, sort)
 import qualified Data.List.NonEmpty as NEL
 import qualified Data.Map as Map
@@ -78,6 +77,11 @@ import GHC.Stack
 import System.Environment (getEnvironment)
 
 import Database.Persist.Sql
+import Database.Persist.Sql.Raw.Internal
+    ( Fragment (..)
+    , SqlDialect (MySQL)
+    , fragments
+    )
 import Database.Persist.Sql.Types.Internal (makeIsolationLevelStatement)
 import qualified Database.Persist.Sql.Util as Util
 import Database.Persist.SqlBackend
@@ -175,14 +179,41 @@ open' ci logFunc = snd <$> openMySQLConn ci logFunc
 prepare' :: MySQL.Connection -> Text -> IO Statement
 prepare' conn sql = do
     let
-        query = MySQL.Query (T.encodeUtf8 sql)
+        (query, params) = prepareQuery sql
     return
         Statement
             { stmtFinalize = return ()
             , stmtReset = return ()
-            , stmtExecute = execute' conn query
-            , stmtQuery = withStmt' conn query
+            , stmtExecute = MySQL.execute conn query . params
+            , stmtQuery = withStmt' conn query . params
             }
+
+-- mysql-simple only recognizes single quotes. A question mark in a comment
+-- or quoted identifier would consume a value, and an apostrophe could hide
+-- the next placeholder. Restore those two characters as fixed pieces of SQL
+-- during formatting. Only placeholders in plain SQL consume caller values.
+prepareQuery :: Text -> (MySQL.Query, [PersistValue] -> [MySQL.Action])
+prepareQuery sql
+    | not (T.any (== '?') sql) || not (any needsProtection parts) =
+        (query sql, map (MySQL.render . P))
+    | otherwise =
+        (query (T.concat (map template parts)), fill (concatMap slots parts))
+  where
+    query = MySQL.Query . T.encodeUtf8
+    parts = fragments MySQL sql
+    needsProtection (Plain _) = False
+    needsProtection (Verbatim s) = T.any special s
+    special c = c == '?' || c == '\''
+
+    template (Plain s) = s
+    template (Verbatim s) = T.replace "'" "?" s
+    slots (Plain s) = replicate (T.count "?" s) Nothing
+    slots (Verbatim s) = map Just $ T.unpack (T.filter special s)
+
+    fill (Just c : rest) vals = MySQL.Plain (BBB.fromChar c) : fill rest vals
+    fill (Nothing : rest) (v : vs) = MySQL.render (P v) : fill rest vs
+    -- Let mysql-simple report too few or too many arguments as usual.
+    fill _ vals = map (MySQL.render . P) vals
 
 -- | SQL code to be executed when inserting an entity.
 insertSql' :: EntityDef -> [PersistValue] -> InsertSqlResult
@@ -205,17 +236,13 @@ insertSql' ent vals =
             , ")"
             ]
 
--- | Execute an statement that doesn't return any results.
-execute' :: MySQL.Connection -> MySQL.Query -> [PersistValue] -> IO Int64
-execute' conn query vals = MySQL.execute conn query (map P vals)
-
 -- | Execute an statement that does return results.  The results
 -- are fetched all at once and stored into memory.
 withStmt'
     :: (MonadIO m)
     => MySQL.Connection
     -> MySQL.Query
-    -> [PersistValue]
+    -> [MySQL.Action]
     -> Acquire (ConduitM () [PersistValue] m ())
 withStmt' conn query vals = do
     result <- mkAcquire createResult MySQLBase.freeResult
@@ -223,7 +250,7 @@ withStmt' conn query vals = do
   where
     createResult = do
         -- Execute the query
-        formatted <- MySQL.formatQuery conn query (map P vals)
+        formatted <- MySQL.formatQuery conn query vals
         MySQLBase.query conn formatted
         MySQLBase.storeResult conn
 
