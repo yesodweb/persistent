@@ -10,6 +10,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Text as T
 import qualified PersistentTestModels as Models
 import PgInit
+import Test.Hspec (runIO)
 
 spec :: Spec
 spec = do
@@ -22,31 +23,55 @@ spec = do
             table <- getTableName (entityVal person)
             ret <- rawSql ("SELECT E'it' -- ?\n '\\'s', ?? FROM " <> table) []
             ret @== [(Single ("it's" :: T.Text), person)]
-        it "respects standard_conforming_strings for entities and values" $ runConnAssert $ do
+        it "distinguishes ordinary strings from explicit escape strings" $ runConnAssert $ do
+            rawExecute "SET LOCAL standard_conforming_strings = on" []
             person <- insertEntity $ Models.Person "Zacarias" 93 Nothing
             table <- getTableName (entityVal person)
-            rawExecute "SET LOCAL standard_conforming_strings = off" []
-            ret <- rawSql ("SELECT 'it\\'s?', ?::int, ?? FROM " <> table) [PersistInt64 7]
-            ret @== [(Single ("it's?" :: T.Text), Single (7 :: Int), person)]
-            rows <- [sqlQQ| SELECT 'it\\'s?', ?? FROM ^{Models.Person} |]
-            rows @== [(Single ("it's?" :: T.Text), person)]
-        it "rechecks the mode for a cached statement" $ runConnAssert $ do
-            -- The first -- starts a comment only when the backslash is literal.
-            let
-                sql = "SELECT 'a\\' -- ', ?::int -- end\n, ?::int"
-            rawExecute "SET LOCAL standard_conforming_strings = on" []
-            firstRows <- rawSql sql [PersistInt64 7]
-            firstRows @== [(Single ("a\\" :: T.Text), Single (7 :: Int))]
-            rawExecute "SET LOCAL standard_conforming_strings = off" []
-            secondRows <- rawSql sql [PersistInt64 3, PersistInt64 7]
-            secondRows
-                @== [(Single ("a' -- " :: T.Text), Single (3 :: Int), Single (7 :: Int))]
-        it "protects a literal question mark in rawExecute" $ runConnAssert $ do
-            rawExecute "SET LOCAL standard_conforming_strings = off" []
-            rawExecute "SET LOCAL application_name = 'it\\'s?'" []
-            result <- rawSql "SHOW application_name" []
-            result @== [Single ("it's?" :: T.Text)]
+            ret <-
+                rawSql ("SELECT 'a\\', E'it\\'s?', ?::int, ?? FROM " <> table) [PersistInt64 7]
+            ret
+                @== [
+                        ( Single ("a\\" :: T.Text)
+                        , Single ("it's?" :: T.Text)
+                        , Single (7 :: Int)
+                        , person
+                        )
+                    ]
+
+        -- PostgreSQL 19 and later require standard_conforming_strings = on.
+        supportsLegacyStrings <- runIO $ runConn_ $ do
+            [Single version] <-
+                rawSql "SELECT current_setting('server_version_num')::int" []
+            pure $ (version :: Int) < 190000
+        when supportsLegacyStrings $ describe "legacy strings" legacyStringSpec
     describe "sqlQQ" sqlQQSpec
+
+legacyStringSpec :: Spec
+legacyStringSpec = do
+    it "respects standard_conforming_strings for entities and values" $ runConnAssert $ do
+        person <- insertEntity $ Models.Person "Zacarias" 93 Nothing
+        table <- getTableName (entityVal person)
+        rawExecute "SET LOCAL standard_conforming_strings = off" []
+        ret <- rawSql ("SELECT 'it\\'s?', ?::int, ?? FROM " <> table) [PersistInt64 7]
+        ret @== [(Single ("it's?" :: T.Text), Single (7 :: Int), person)]
+        rows <- [sqlQQ| SELECT 'it\\'s?', ?? FROM ^{Models.Person} |]
+        rows @== [(Single ("it's?" :: T.Text), person)]
+    it "rechecks the mode for a cached statement" $ runConnAssert $ do
+        -- The first -- starts a comment only when the backslash is literal.
+        let
+            sql = "SELECT 'a\\' -- ', ?::int -- end\n, ?::int"
+        rawExecute "SET LOCAL standard_conforming_strings = on" []
+        firstRows <- rawSql sql [PersistInt64 7]
+        firstRows @== [(Single ("a\\" :: T.Text), Single (7 :: Int))]
+        rawExecute "SET LOCAL standard_conforming_strings = off" []
+        secondRows <- rawSql sql [PersistInt64 3, PersistInt64 7]
+        secondRows
+            @== [(Single ("a' -- " :: T.Text), Single (3 :: Int), Single (7 :: Int))]
+    it "protects a literal question mark in rawExecute" $ runConnAssert $ do
+        rawExecute "SET LOCAL standard_conforming_strings = off" []
+        rawExecute "SET LOCAL application_name = 'it\\'s?'" []
+        result <- rawSql "SHOW application_name" []
+        result @== [Single ("it's?" :: T.Text)]
 
 sqlQQSpec :: Spec
 sqlQQSpec = do
