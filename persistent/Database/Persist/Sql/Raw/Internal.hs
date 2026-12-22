@@ -40,6 +40,9 @@ import System.IO.Unsafe (unsafePerformIO)
 substituteEntityPlaceholders :: [Text] -> Text -> Text
 substituteEntityPlaceholders = substituteEntityPlaceholdersWith (PostgreSQL True)
 
+-- | Expand entity selections using the connection's quoting and comment rules.
+--
+-- @since 2.18.1.2
 substituteEntityPlaceholdersWith :: SqlDialect -> [Text] -> Text -> Text
 substituteEntityPlaceholdersWith _ [] sql = sql
 substituteEntityPlaceholdersWith dialect columns sql = renderFragments id columns (fragments dialect sql)
@@ -70,6 +73,9 @@ renderFragments escape columns = T.concat . go columns
 escapePostgresqlPlaceholders :: Text -> Text
 escapePostgresqlPlaceholders = escapePostgresqlPlaceholdersWith (PostgreSQL True)
 
+-- | Escape literal question marks using the current PostgreSQL string mode.
+--
+-- @since 2.18.1.2
 escapePostgresqlPlaceholdersWith :: SqlDialect -> Text -> Text
 escapePostgresqlPlaceholdersWith dialect sql
     | not (T.any (== '?') sql) = sql
@@ -109,9 +115,16 @@ dialectKey :: Vault.Key (IO SqlDialect)
 dialectKey = unsafePerformIO Vault.newKey
 {-# NOINLINE dialectKey #-}
 
+-- | Register a backend action to read the current session's quoting rules.
+--
+-- @since 2.18.1.2
 setSqlDialect :: IO SqlDialect -> SqlBackend -> SqlBackend
 setSqlDialect = modifyConnVault . Vault.insert dialectKey
 
+-- | Choose the dialect for the supplied SQL text fragments. The default
+-- rules suffice unless backslash handling could affect a question mark.
+--
+-- @since 2.18.1.2
 getSqlDialect
     :: (MonadIO m, MonadReader backend m, BackendCompatible SqlBackend backend)
     => [Text] -> m SqlDialect
@@ -126,8 +139,10 @@ getSqlDialect sql = do
             "mysql" -> MySQL False False
             _ -> Other
 
--- Backslash handling can only change placeholder positions if a backslash
+-- | Backslash handling can only change placeholder positions if a backslash
 -- precedes a quote. Avoid consulting the session on ordinary queries.
+--
+-- @since 2.18.1.2
 hasEscapedQuote :: Text -> Bool
 hasEscapedQuote sql = T.isInfixOf "\\'" sql || T.isInfixOf "\\\"" sql
 

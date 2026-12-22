@@ -23,6 +23,10 @@ import Database.Persist.SqlBackend (SqlBackend)
 -- @since 2.18.1.2
 data SqlPart = SqlText Text | SqlParams Text
 
+-- | Choose the connection's quoting rules for the entire query before
+-- filling in the entity column lists.
+--
+-- @since 2.18.1.2
 getQueryRenderer
     :: (MonadIO m, MonadReader backend m, BackendCompatible SqlBackend backend)
     => [SqlPart] -> m ([Text] -> Text)
