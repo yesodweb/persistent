@@ -180,11 +180,12 @@ makeQQ x =
 --
 -- > [sqlQQ| SELECT '{"who?": true}'::jsonb ? #{key} |]
 --
--- Here only @key@ is bound. Write @'?'@ for a string literal containing
--- one question mark. On SQLite and MySQL a bare @?@ also denotes the
--- literal string @'?'@. In 'sqlQQ', @??@ still selects the columns of an
--- 'Entity'. PostgreSQL also accepts the existing @??@ escape after the
--- entity placeholders have been filled.
+-- Here only @key@ is bound. Use @SELECT \'?\'@ to return a question mark
+-- as text. On SQLite and MySQL, @SELECT ?@ also returns that string.
+--
+-- In 'sqlQQ', @??@ still selects the columns of an 'Entity'. PostgreSQL
+-- also accepts the existing @??@ escape after the entity placeholders
+-- have been filled.
 --
 -- Direct calls to 'rawSql' still use @?@ for parameters.
 --
