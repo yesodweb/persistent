@@ -206,6 +206,27 @@ main = do
             it "keeps question marks in string literals" $ runConnAssert $ do
                 ret <- [sqlQQ| SELECT 'hello world?' |]
                 ret @== [Single (T.pack "hello world?")]
+            it "keeps JSON operators separate from value splices" $ runConnAssert $ do
+                let
+                    key = T.pack "who?"
+                ret <-
+                    [sqlQQ|
+                        SELECT '{"who?": true}'::jsonb ? #{key},
+                               '{"who?": true}'::jsonb ?| ARRAY[#{key}, 'other'],
+                               '{"who?": true}'::jsonb ?& ARRAY[#{key}, 'other']
+                    |]
+                ret @== [(Single True, Single True, Single False)]
+            it "keeps a JSON operator before an entity selection" $ runConnAssert $ do
+                let
+                    key = T.pack "who?"
+                person <- insertEntity $ Models.Person key 42 Nothing
+                ret <-
+                    [sqlQQ|
+                        SELECT '{"who?": true}'::jsonb ? #{key}, ??
+                        FROM ^{Models.Person}
+                        WHERE @{Models.PersonName} = #{key}
+                    |]
+                ret @== [(Single True, person)]
             it "distinguishes quoted ??, an entity splice and a JSON operator" $ runConnAssert $ do
                 let
                     name = T.pack "who?"
