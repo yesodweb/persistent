@@ -70,7 +70,7 @@ test-suite test
   ghc-options:      -Wall
   build-depends:
       aeson
-    , base                  >=4.9 && <5
+    , base                  >=4.9      && <5
     , bytestring
     , conduit
     , containers
@@ -83,7 +83,7 @@ test-suite test
     , path-pieces
     , persistent
     , persistent-mysql
-    , persistent-qq
+    , persistent-qq         >=2.12.0.8
     , persistent-test
     , QuickCheck
     , quickcheck-instances

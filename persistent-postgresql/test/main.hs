@@ -51,7 +51,6 @@ import qualified MpsCustomPrefixTest
 import qualified MpsNoPrefixTest
 import qualified PersistUniqueTest
 import qualified PersistentTest
-import qualified PersistentTestModels as Models
 import qualified PgIntervalTest
 import qualified PrimaryTest
 import qualified RawSqlTest
@@ -59,6 +58,7 @@ import qualified ReadWriteTest
 import qualified Recursive
 import qualified RenameTest
 import qualified ResultErrorSpec
+import qualified SqlQQSpec
 import qualified SumTypeTest
 import qualified TransactionLevelTest
 import qualified TreeTest
@@ -202,41 +202,7 @@ main = do
         ReadWriteTest.specsWith runConnAssert
         PersistentTest.filterOrSpecs runConnAssert
         RawSqlTest.specsWith runConnAssert
-        describe "sqlQQ" $ do
-            it "keeps question marks in string literals" $ runConnAssert $ do
-                ret <- [sqlQQ| SELECT 'hello world?' |]
-                ret @== [Single (T.pack "hello world?")]
-            it "keeps JSON operators separate from value splices" $ runConnAssert $ do
-                let
-                    key = T.pack "who?"
-                ret <-
-                    [sqlQQ|
-                        SELECT '{"who?": true}'::jsonb ? #{key},
-                               '{"who?": true}'::jsonb ?| ARRAY[#{key}, 'other'],
-                               '{"who?": true}'::jsonb ?& ARRAY[#{key}, 'other']
-                    |]
-                ret @== [(Single True, Single True, Single False)]
-            it "keeps a JSON operator before an entity selection" $ runConnAssert $ do
-                let
-                    key = T.pack "who?"
-                person <- insertEntity $ Models.Person key 42 Nothing
-                ret <-
-                    [sqlQQ|
-                        SELECT '{"who?": true}'::jsonb ? #{key}, ??
-                        FROM ^{Models.Person}
-                        WHERE @{Models.PersonName} = #{key}
-                    |]
-                ret @== [(Single True, person)]
-            it "distinguishes quoted ??, an entity splice and a JSON operator" $ runConnAssert $ do
-                let
-                    name = T.pack "who?"
-                person <- insertEntity $ Models.Person name 42 Nothing
-                ret <-
-                    [sqlQQ|
-                        SELECT 'who??', ?? FROM ^{Models.Person}
-                        WHERE '{"who?": true}'::jsonb ?? #{name}
-                    |]
-                ret @== [(Single name, person)]
+        SqlQQSpec.spec
         UpsertTest.specsWith
             runConnAssert
             UpsertTest.Don'tUpdateNull

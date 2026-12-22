@@ -5,10 +5,14 @@
 module Database.Persist.Sql.Raw.Internal
     ( substituteEntityPlaceholders
     , escapePostgresqlPlaceholders
+    , renderFragments
+    , escapeQuestionMarks
+    , Fragment (..)
+    , fragments
     ) where
 
 import Control.Applicative ((<|>))
-import Control.Monad (void)
+import Control.Monad (guard, void)
 import qualified Data.Attoparsec.Text as A
 import Data.Char (isAlphaNum)
 import Data.Text (Text)
@@ -18,9 +22,16 @@ import qualified Data.Text as T
 -- remaining @??@s may be escaped operators for the database driver.
 substituteEntityPlaceholders :: [Text] -> Text -> Text
 substituteEntityPlaceholders [] sql = sql
-substituteEntityPlaceholders columns sql = T.concat $ go columns (fragments sql)
+substituteEntityPlaceholders columns sql = renderFragments id columns (fragments False sql)
+
+-- | Expand entity placeholders and escape the remaining plain SQL. Quoted
+-- text, generated parameters and the column lists pass through unchanged.
+--
+-- @since 2.18.1.2
+renderFragments :: (Text -> Text) -> [Text] -> [Fragment] -> Text
+renderFragments escape columns = T.concat . go columns
   where
-    go [] rest = map contents rest
+    go [] rest = map renderPart rest
     go remaining [] =
         error $
             "rawSql: missing '??' entity placeholders ("
@@ -29,46 +40,58 @@ substituteEntityPlaceholders columns sql = T.concat $ go columns (fragments sql)
     go (c : cs) (Plain s : rest)
         | (before, after) <- T.breakOn "??" s
         , not (T.null after) =
-            before : c : go cs (Plain (T.drop 2 after) : rest)
-    go cs (part : rest) = contents part : go cs rest
+            escape before : c : go cs (Plain (T.drop 2 after) : rest)
+    go cs (part : rest) = renderPart part : go cs rest
+    renderPart (Plain s) = escape s
+    renderPart (Verbatim s) = s
 
 -- | @postgresql-simple@ recognizes placeholders even in quoted text.
 -- Escape those question marks before the driver formats the parameters.
 escapePostgresqlPlaceholders :: Text -> Text
 escapePostgresqlPlaceholders sql
     | not (T.any (== '?') sql) = sql
-    | otherwise = T.concat $ map escape (fragments sql)
+    | otherwise = T.concat $ map escape (fragments False sql)
   where
-    -- Leave existing driver escapes intact. Only a lone question mark
-    -- needs to be doubled, including at the end of an odd-length run.
-    escape (Quoted s)
-        | T.any (== '?') s =
-            T.intercalate "??" $ map (T.replace "?" "??") $ T.splitOn "??" s
-    escape part = contents part
+    escape (Verbatim s) = escapeQuestionMarks s
+    escape (Plain s) = s
 
-data Fragment = Plain Text | Quoted Text
+-- | Leave existing driver escapes intact. Only a lone question mark
+-- needs to be doubled, including at the end of an odd-length run.
+--
+-- @since 2.18.1.2
+escapeQuestionMarks :: Text -> Text
+escapeQuestionMarks s
+    | T.any (== '?') s =
+        T.intercalate "??" $ map (T.replace "?" "??") $ T.splitOn "??" s
+    | otherwise = s
 
-contents :: Fragment -> Text
-contents (Plain s) = s
-contents (Quoted s) = s
+-- | SQL in which placeholders may be expanded, or text to be left alone.
+--
+-- @since 2.18.1.2
+data Fragment = Plain Text | Verbatim Text
 
--- Keep both passes on the same quote boundaries. In particular, a quote in
--- a comment or an identifier must not hide the next real placeholder.
-fragments :: Text -> [Fragment]
-fragments sql =
+-- | A quote in a comment or an identifier must not hide a placeholder.
+-- Square brackets quote identifiers in SQLite, but may contain SQL
+-- expressions in PostgreSQL array subscripts.
+--
+-- @since 2.18.1.2
+fragments :: Bool -> Text -> [Fragment]
+fragments bracketQuotes sql =
     case A.parseOnly (A.many' fragment <* A.endOfInput) sql of
         Right parts -> parts
         Left _ -> [Plain sql]
   where
     fragment =
-        Quoted . fst <$> A.match quoted
+        Verbatim . fst <$> A.match quoted
             <|> Plain <$> A.takeWhile1 isIdentifier
             <|> Plain <$> A.takeWhile1 isPunctuation
             <|> Plain . T.singleton <$> A.anyChar
     -- Keep identifiers together so the last letter of a word cannot
     -- introduce an E'...' string, or a '$' inside it start a dollar quote.
     isIdentifier c = isAlphaNum c || c == '_' || c == '$'
-    isPunctuation c = not (isIdentifier c || c `elem` ("'\"`-/" :: String))
+    isPunctuation c =
+        not
+            (isIdentifier c || c `elem` ("'\"`-/" :: String) || (bracketQuotes && c == '['))
 
     quoted =
         A.string "--" *> A.skipWhile (not . A.isEndOfLine)
@@ -78,6 +101,7 @@ fragments sql =
             <|> A.char '\'' *> stringLiteral False
             <|> A.char '"' *> untilChar '"'
             <|> A.char '`' *> untilChar '`'
+            <|> guard bracketQuotes *> A.char '[' *> untilChar ']'
 
     untilChar c = A.skipWhile (/= c) *> (A.endOfInput <|> void (A.char c))
     stringLiteral backslashes = do

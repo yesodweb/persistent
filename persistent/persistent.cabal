@@ -1,5 +1,5 @@
 name:               persistent
-version:            2.18.1.1
+version:            2.18.1.2
 license:            MIT
 license-file:       LICENSE
 author:             Michael Snoyman <michael@snoyman.com>
@@ -89,6 +89,7 @@ library
     Database.Persist.Sql
     Database.Persist.Sql.Migration
     Database.Persist.Sql.Raw.Internal
+    Database.Persist.Sql.Raw.Internal.QQ
     Database.Persist.Sql.Types.Internal
     Database.Persist.Sql.Util
     Database.Persist.SqlBackend

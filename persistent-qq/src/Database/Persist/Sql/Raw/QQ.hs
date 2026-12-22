@@ -9,15 +9,8 @@
 -- Module: module Database.Persist.Sql.Raw.QQ
 -- Description: QuasiQuoters for performing raw sql queries
 --
--- This module exports convenient QuasiQuoters to perform raw SQL queries.
--- All QuasiQuoters follow the same pattern and are analogous to the similar named
--- functions exported from 'Database.Persist.Sql'. Neither the quoted
--- function's behaviour, nor it's return value is altered during the translation
--- and all documentation provided with it holds.
---
--- The QuasiQuoters in this module perform a simple substitution on the query text,
--- that allows value substitutions, table name substitutions as well as column name
--- substitutions.
+-- These quasiquoters run the corresponding raw SQL functions from
+-- "Database.Persist.Sql". See 'sqlQQ' for the shared interpolation syntax.
 module Database.Persist.Sql.Raw.QQ
     ( -- * Sql QuasiQuoters
       queryQQ
@@ -28,13 +21,10 @@ module Database.Persist.Sql.Raw.QQ
     , ToRow (..)
     ) where
 
-import Control.Arrow (first, second)
-import Control.Monad.Reader (ask)
-import Data.List (intercalate, replicate)
+import Control.Arrow (first)
 import qualified Data.List as List
 import Data.List.NonEmpty (NonEmpty (..), (<|))
 import qualified Data.List.NonEmpty as NonEmpty
-import Data.Maybe (Maybe (..), fromMaybe)
 import Data.Monoid (mempty, (<>))
 import Data.Text (Text)
 import qualified Data.Text as Text
@@ -46,6 +36,12 @@ import Prelude
 import Database.Persist
 import Database.Persist.Class (toPersistValue)
 import Database.Persist.Sql
+import Database.Persist.Sql.Raw.Internal.QQ
+    ( SqlPart (..)
+    , rawSqlWith
+    , renderQuery
+    )
+import Database.Persist.SqlBackend (getRDBMS)
 
 class ToRow a where
     toRow :: a -> NonEmpty PersistValue
@@ -100,20 +96,21 @@ parseStr a ('^' : '{' : xs) = Literal (reverse a) : parseHaskell TableName [] xs
 parseStr a ('@' : '{' : xs) = Literal (reverse a) : parseHaskell ColumnName [] xs
 parseStr a (x : xs) = parseStr (x : a) xs
 
-interpolateValues
-    :: (PersistField a)
-    => NonEmpty a -> (String, [[PersistValue]]) -> (String, [[PersistValue]])
-interpolateValues xs =
-    first (mkPlaceholders values <>)
-        . second (NonEmpty.toList values :)
+type Query = ([SqlPart], [[PersistValue]])
+
+interpolateValue :: (PersistField a) => a -> Query -> Query
+interpolateValue x (sql, vals) =
+    (SqlParams "?" : sql, [toPersistValue x] : vals)
+
+interpolateValues :: (PersistField a) => NonEmpty a -> Query -> Query
+interpolateValues xs (sql, vals) =
+    (SqlParams (mkPlaceholders values) : sql, NonEmpty.toList values : vals)
   where
     values = NonEmpty.map toPersistValue xs
 
-interpolateRows
-    :: (ToRow a)
-    => NonEmpty a -> (String, [[PersistValue]]) -> (String, [[PersistValue]])
+interpolateRows :: (ToRow a) => NonEmpty a -> Query -> Query
 interpolateRows xs (sql, vals) =
-    (placeholders <> sql, values : vals)
+    (SqlParams placeholders : sql, values : vals)
   where
     rows :: NonEmpty (NonEmpty PersistValue)
     rows = NonEmpty.map toRow xs
@@ -122,32 +119,30 @@ interpolateRows xs (sql, vals) =
     placeholders = n `timesCommaSeparated` mkPlaceholders (NonEmpty.head rows)
     values = List.concatMap NonEmpty.toList $ NonEmpty.toList rows
 
-mkPlaceholders :: NonEmpty a -> String
+mkPlaceholders :: NonEmpty a -> Text
 mkPlaceholders values = "(" <> n `timesCommaSeparated` "?" <> ")"
   where
     n = NonEmpty.length values
 
-timesCommaSeparated :: Int -> String -> String
-timesCommaSeparated n = intercalate "," . replicate n
+timesCommaSeparated :: Int -> Text -> Text
+timesCommaSeparated n = Text.intercalate "," . replicate n
 
 makeExpr :: TH.ExpQ -> [Token] -> TH.ExpQ
 makeExpr fun toks = do
     [|
         do
+            backend <- getRDBMS
             (sql, vals) <- $(go toks)
-            $(fun) (Text.pack sql) (concat vals)
+            $(fun) (renderQuery backend sql) (concat vals)
         |]
   where
     go :: [Token] -> TH.ExpQ
     go [] =
-        [|return (mempty :: String, [])|]
+        [|return ([], [])|]
     go (Literal a : xs) =
-        [|first (a <>) <$> $(go xs)|]
-    go (Value a : xs) = do
-        [|
-            (\(str, vals) -> ("?" <> str, [toPersistValue $(reifyExp a)] : vals))
-                <$> ($(go xs))
-            |]
+        [|first (SqlText (Text.pack a) :) <$> $(go xs)|]
+    go (Value a : xs) =
+        [|interpolateValue $(reifyExp a) <$> $(go xs)|]
     go (Values a : xs) =
         [|interpolateValues $(reifyExp a) <$> $(go xs)|]
     go (Rows a : xs) =
@@ -155,12 +150,12 @@ makeExpr fun toks = do
     go (ColumnName a : xs) =
         [|
             getFieldName $(reifyExp a) >>= \field ->
-                first (Text.unpack field <>) <$> $(go xs)
+                first (SqlText field :) <$> $(go xs)
             |]
     go (TableName a : xs) = do
         [|
             getTableName (error "record" :: $(TH.conT (TH.mkName a))) >>= \table ->
-                first (Text.unpack table <>) <$> $(go xs)
+                first (SqlText table :) <$> $(go xs)
             |]
 
 reifyExp :: String -> TH.Q TH.Exp
@@ -177,18 +172,21 @@ makeQQ x =
         (error "Cannot use qc as a type")
         (error "Cannot use qc as a dec")
 
--- | QuasiQuoter for performing raw sql queries, analoguous to
--- 'Database.Persist.Sql.rawSql'
+-- | Run 'rawSql' with splices for values, tables and columns.
 --
--- This and the following are convenient QuasiQuoters to perform raw SQL
--- queries.  They each follow the same pattern and are analogous to
--- the similarly named @raw@ functions.  Neither the quoted function's
--- behaviour, nor it's return value is altered during the translation and
--- all documentation provided with it holds.
+-- Use @#{value}@ to bind a parameter. A question mark written in the
+-- quasiquote is part of the SQL. For example, on PostgreSQL you can use
+-- the JSON operators @?@, @?|@ and @?&@ directly (since 2.12.0.8).
 --
--- These QuasiQuoters perform a simple substitution on the query text, that
--- allows value substitutions, table name substitutions as well as column name
--- substitutions.
+-- > [sqlQQ| SELECT '{"who?": true}'::jsonb ? #{key} |]
+--
+-- Here only @key@ is bound. Write @'?'@ for a string literal containing
+-- one question mark. On SQLite and MySQL a bare @?@ also denotes the
+-- literal string @'?'@. In 'sqlQQ', @??@ still selects the columns of an
+-- 'Entity'. PostgreSQL also accepts the existing @??@ escape after the
+-- entity placeholders have been filled.
+--
+-- Direct calls to 'rawSql' still use @?@ for parameters.
 --
 -- Here is a small example:
 --
@@ -225,28 +223,28 @@ makeQQ x =
 --
 -- @since 2.9.0
 sqlQQ :: QuasiQuoter
-sqlQQ = makeQQ [|rawSql|]
+sqlQQ = makeQQ [|rawSqlWith|]
 
 -- | Analoguous to 'Database.Persist.Sql.rawExecute'
 --
 -- @since 2.9.0
 executeQQ :: QuasiQuoter
-executeQQ = makeQQ [|rawExecute|]
+executeQQ = makeQQ [|\render -> rawExecute (render [])|]
 
 -- | Analoguous to 'Database.Persist.Sql.rawExecuteCount'
 --
 -- @since 2.9.0
 executeCountQQ :: QuasiQuoter
-executeCountQQ = makeQQ [|rawExecuteCount|]
+executeCountQQ = makeQQ [|\render -> rawExecuteCount (render [])|]
 
 -- | Analoguous to 'Database.Persist.Sql.rawQuery'
 --
 -- @since 2.9.0
 queryQQ :: QuasiQuoter
-queryQQ = makeQQ [|rawQuery|]
+queryQQ = makeQQ [|\render -> rawQuery (render [])|]
 
 -- | Analoguous to 'Database.Persist.Sql.rawQueryRes'
 --
 -- @since 2.9.0
 queryResQQ :: QuasiQuoter
-queryResQQ = makeQQ [|rawQueryRes|]
+queryResQQ = makeQQ [|\render -> rawQueryRes (render [])|]

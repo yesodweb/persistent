@@ -241,6 +241,11 @@ main = do
         PersistentTest.filterOrSpecs db
         ReadWriteTest.specsWith db
         RawSqlTest.specsWith db
+        it "sqlQQ keeps handwritten question marks separate from bound values" $ db $ do
+            let
+                value = "bound" :: Text
+            ret <- [sqlQQ| SELECT ?, #{value}, 'who??' |]
+            ret @== [(Single ("?" :: Text), Single value, Single ("who??" :: Text))]
         UpsertTest.specsWith
             db
             UpsertTest.Don'tUpdateNull

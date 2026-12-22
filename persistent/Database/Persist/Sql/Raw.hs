@@ -230,7 +230,18 @@ rawSql
     -> [PersistValue]
     -- ^ Values to fill the placeholders.
     -> ReaderT backend m [a]
-rawSql stmt = run
+rawSql stmt = rawSqlWith (\columns -> substituteEntityPlaceholders columns stmt)
+
+-- | Run a query that renders its own entity selection placeholders.
+-- The renderer receives the escaped column lists in result order.
+--
+-- @since 2.18.1.2
+rawSqlWith
+    :: (RawSql a, MonadIO m, BackendCompatible SqlBackend backend)
+    => ([Text] -> Text)
+    -> [PersistValue]
+    -> ReaderT backend m [a]
+rawSqlWith render = run
   where
     getType :: (x -> m [a]) -> a
     getType = error "rawSql.getType"
@@ -239,10 +250,8 @@ rawSql stmt = run
     process = rawSqlProcessRow
 
     withStmt' colSubsts params sink = do
-        srcRes <- rawQueryRes sql params
+        srcRes <- rawQueryRes (render colSubsts) params
         liftIO $ with srcRes (\src -> runConduit $ src .| sink)
-      where
-        sql = substituteEntityPlaceholders colSubsts stmt
 
     run params = do
         conn <- projectBackend `liftM` ask

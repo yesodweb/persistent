@@ -56,6 +56,27 @@ spec = describe "persistent-qq" $ do
         ret <- [sqlQQ| SELECT NULL |]
         liftIO $ ret @?= [Nothing :: Maybe (Single Int)]
 
+    it "sqlQQ keeps literal question marks unchanged on SQLite" $ db $ do
+        let
+            name = "who?" :: Text
+        person <- insertEntity $ Person name 42 Nothing
+        ret <-
+            [sqlQQ|
+                SELECT 'who?', 'who??', ?? FROM ^{Person}
+                WHERE @{PersonName} = #{name}
+            |]
+        liftIO $ ret @?= [(Single name, Single ("who??" :: Text), person)]
+
+    it "sqlQQ does not bind a value to an earlier handwritten question mark" $ db $ do
+        let
+            value = "bound" :: Text
+        ret <- [sqlQQ| SELECT ?, #{value} |]
+        liftIO $ ret @?= [(Single ("?" :: Text), Single value)]
+
+    it "sqlQQ leaves bracketed SQLite identifiers alone" $ db $ do
+        ret <- [sqlQQ| SELECT [who?] FROM (SELECT 'me' AS "who?") |]
+        liftIO $ ret @?= [Single ("me" :: Text)]
+
     it "sqlQQ/entity" $ db $ do
         let
             insert'

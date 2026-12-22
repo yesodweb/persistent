@@ -69,13 +69,15 @@ test-suite test
     PgInit
     PgIntervalTest
     ResultErrorSpec
+    SqlQQSpec
     UpsertWhere
 
   ghc-options:      -Wall
   build-depends:
       aeson
-    , base                        >=4.9 && <5
+    , base                        >=4.9      && <5
     , bytestring
+    , conduit
     , containers
     , fast-logger
     , hspec                       >=2.4
@@ -87,7 +89,7 @@ test-suite test
     , path-pieces
     , persistent
     , persistent-postgresql
-    , persistent-qq
+    , persistent-qq               >=2.12.0.8
     , persistent-test
     , postgresql-simple
     , postgresql-simple-interval

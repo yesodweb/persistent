@@ -1,6 +1,6 @@
 cabal-version:      1.12
 name:               persistent-qq
-version:            2.12.0.7
+version:            2.12.0.8
 synopsis:           Provides a quasi-quoter for raw SQL for persistent
 description:
   Please see README and API docs at <http://www.stackage.org/package/persistent>.
@@ -27,10 +27,10 @@ library
   hs-source-dirs:   src
   ghc-options:      -Wall
   build-depends:
-      base              >=4.9  && <5
+      base              >=4.9      && <5
     , haskell-src-meta
     , mtl
-    , persistent        >=2.12
+    , persistent        >=2.18.1.2
     , template-haskell
     , text
 

@@ -3,6 +3,7 @@ module Database.Persist.Sql.RawSpec where
 import Control.Exception (evaluate)
 import qualified Data.Text as T
 import Database.Persist.Sql.Raw.Internal
+import Database.Persist.Sql.Raw.Internal.QQ (SqlPart (..), renderQuery)
 import Test.Hspec
 
 spec :: Spec
@@ -19,6 +20,28 @@ spec = describe "Sql.Raw" $ do
         it "rejects queries whose only entity placeholder is quoted" $
             evaluate (substituteEntityPlaceholders ["a.id"] "SELECT '??'")
                 `shouldThrow` errorCall "rawSql: missing '??' entity placeholders (1 remaining)"
+
+    describe "renderQuery" $ do
+        it "keeps a comment open across an identifier splice" $
+            renderQuery
+                "postgresql"
+                [ SqlText "SELECT /* "
+                , SqlText "\"person\""
+                , SqlText " ?? */ doc @? "
+                , SqlParams "?"
+                , SqlText ", ??"
+                ]
+                ["person.id"]
+                `shouldBe` "SELECT /* \"person\" ?? */ doc @?? ?, person.id"
+        it "does not manufacture an entity placeholder from an operator" $
+            evaluate (renderQuery "postgresql" [SqlText "SELECT doc ? 'key'"] ["a.id"])
+                `shouldThrow` errorCall "rawSql: missing '??' entity placeholders (1 remaining)"
+        it "keeps existing operator escapes and generated placeholders" $
+            renderQuery
+                "postgresql"
+                [SqlText "SELECT doc ??| ARRAY['a'] AND id IN ", SqlParams "(?,?)"]
+                []
+                `shouldBe` "SELECT doc ??| ARRAY['a'] AND id IN (?,?)"
 
     describe "escapePostgresqlPlaceholders" $ do
         it "preserves previously escaped question marks and JSON operators" $
