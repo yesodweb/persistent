@@ -252,6 +252,24 @@ main = do
                 rawExecute ("/* sql_mode */ UPDATE " <> table <> " SET " <> age <> " = 42") []
                 ret <- rawSql "SELECT ROW_COUNT(), 'it\\'s?', ?" [PersistInt64 7]
                 ret @== [(Single (1 :: Int), Single ("it's?" :: Text), Single (7 :: Int))]
+            it "preserves ROW_COUNT() for both matching and empty prepared writes" $ db $ do
+                let
+                    person = Models.Person "Zacarias" 93 Nothing :: Models.Person
+                insert_ person
+                table <- getTableName person
+                rawExecute
+                    ( "PREPARE delete_person FROM 'DELETE FROM "
+                        <> table
+                        <> " WHERE id = LAST_INSERT_ID()'"
+                    )
+                    []
+                rawExecute "EXECUTE delete_person" []
+                firstRows <- rawSql "SELECT ROW_COUNT()" []
+                firstRows @== [Single (1 :: Int)]
+                rawExecute "EXECUTE delete_person" []
+                secondRows <- rawSql "SELECT ROW_COUNT()" []
+                secondRows @== [Single (0 :: Int)]
+                rawExecute "DEALLOCATE PREPARE delete_person" []
             it "selects an entity after backslash-escaped quotes" $ db $ do
                 person <- insertEntity $ Models.Person "Zacarias" 93 Nothing
                 table <- getTableName (entityVal person)
@@ -275,10 +293,14 @@ main = do
                     [sqlQQ| SELECT 'a\\' AS @{Models.PersonName}, ?? FROM ^{Models.Person} |]
                 rows @== [(Single ("a\\" :: Text), person)]
             it "binds rawExecute parameters under NO_BACKSLASH_ESCAPES" $ db $ do
-                rawExecute "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'" []
+                rawExecute
+                    "PREPARE change_mode FROM 'SET SESSION sql_mode = ''NO_BACKSLASH_ESCAPES'''"
+                    []
+                rawExecute "EXECUTE change_mode" []
                 rawExecute "SET @label = 'a\\', @n = ?" [PersistInt64 7]
                 result <- rawSql "SELECT @label, @n" []
                 result @== [(Single ("a\\" :: Text), Single (7 :: Int))]
+                rawExecute "DEALLOCATE PREPARE change_mode" []
             it "treats double quotes as identifiers under ANSI_QUOTES" $ db $ do
                 person <- insertEntity $ Models.Person "Zacarias" 93 Nothing
                 table <- getTableName (entityVal person)

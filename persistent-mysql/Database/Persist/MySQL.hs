@@ -218,7 +218,13 @@ prepare' conn dialect sql = do
             , stmtExecute = \vals -> do
                 (query, params) <- getQuery
                 affected <- MySQL.execute conn query (params vals)
-                when mayChangeMode $ mysqlDialect conn >>= writeIORef dialect
+                -- SET affects no rows. An EXECUTE that changed rows must
+                -- have run a different statement, so leave its count alone.
+                when (affected == 0 && mayChangeMode) $ do
+                    mysqlDialect conn >>= writeIORef dialect
+                    -- SELECT reports -1, whereas DO restores the zero
+                    -- that ROW_COUNT() would have reported to the caller.
+                    void $ MySQL.execute_ conn "DO 0"
                 pure affected
             , stmtQuery = \vals -> do
                 (query, params) <- liftIO getQuery
