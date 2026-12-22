@@ -1,5 +1,12 @@
 # Changelog for persistent-qq
 
+## 2.12.0.8 (unreleased)
+* [#1656](https://github.com/yesodweb/persistent/pull/1656)
+  * Handwritten question marks no longer consume values bound by `#{...}`,
+    `%{...}` or `*{...}`. Use PostgreSQL operators such as `doc ? #{key}`,
+    `?|` and `?&` directly. On SQLite and MySQL a standalone `?` gives the
+    literal string `'?'`. In `sqlQQ`, `??` still selects entity columns.
+
 ## 2.12.0.7
 * [#1601](https://github.com/yesodweb/persistent/pull/1601)
   * Adjust a test to avoid deprecated entity definition syntax

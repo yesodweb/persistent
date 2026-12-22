@@ -1,5 +1,11 @@
 # Changelog for persistent
 
+# 2.18.1.2 (unreleased)
+* [#1656](https://github.com/yesodweb/persistent/pull/1656)
+    * Let SQL quasiquoters expand `??` entity selections before escaping
+      question marks in operators. A PostgreSQL `?` operator can now
+      appear before the first entity selection.
+
 # 2.18.1.1
 * [#1375](https://github.com/yesodweb/persistent/pull/1375)
     * Keep `rawSql` from expanding `??` inside quoted text or SQL comments
