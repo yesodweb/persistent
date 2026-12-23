@@ -233,13 +233,20 @@ prepare' conn dialect sql = do
                     action -> action
             pure (query, fill (map render vals))
         lower = T.toLower sql
-        keywords = [s | Plain s <- fragments standard lower, T.any isAlpha s]
+        parts = fragments standard lower
+        plain = [s | Plain s <- parts]
+        keywords = filter (T.any isAlpha) plain
         readsDiagnostics = case keywords of
             "show" : arg : _ -> arg `elem` ["warnings", "errors", "count"]
             "get" : _ -> True
             _ ->
-                "@@" `T.isInfixOf` lower
-                    && any (`elem` keywords) ["warning_count", "error_count"]
+                any (`elem` ["row_count", "found_rows"]) keywords
+                    || (any (T.isInfixOf "@@") plain && any isCounter parts)
+        -- MySQL also accepts quoted names such as @@session.`warning_count`.
+        -- A mention of the variable in a comment does not read diagnostics.
+        isCounter (Plain s) = counterName s
+        isCounter (Verbatim s) = counterName $ T.dropAround (`elem` ("'\"`" :: String)) s
+        counterName s = s `elem` ["warning_count", "error_count"]
         -- SET can use an expression or DEFAULT, or run via EXECUTE. A
         -- reference to sql_mode in a regular write must not trigger a read.
         mayChangeMode
