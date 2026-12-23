@@ -90,6 +90,27 @@ legacyStringSpec = do
 
 sqlQQSpec :: Spec
 sqlQQSpec = do
+    it "binds values in order around a JSON operator, rows and a list" $ runConnAssert $ do
+        let
+            ids = (2 :: Int) :| [1]
+            other = T.pack "café\\notes"
+        forM_ ["Ada", "O'Neil?", "#{name}", ""] $ \name -> do
+            let
+                rows = (1 :: Int, name) :| [(2, other)]
+            result <-
+                [sqlQQ|
+                    SELECT label, #{name}::text, '["Ada"]'::jsonb ? #{name}
+                    FROM (VALUES *{rows}) AS people(i, label)
+                    WHERE i IN %{ids} ORDER BY i
+                |]
+            result
+                @== [(Single n, Single name, Single (name == "Ada")) | n <- [name, other]]
+    it "keeps explicitly trusted literal handling in the driver" $ runConnAssert $ do
+        let
+            expression = PersistLiteral_ Unescaped "1 + 2"
+            legacy = PersistLiteral_ DbSpecific "3 + 4"
+        result <- [sqlQQ| SELECT #{expression}, #{legacy}::text |]
+        result @== [(Single (3 :: Int), Single (T.pack "3 + 4"))]
     it "keeps question marks in string literals" $ runConnAssert $ do
         ret <- [sqlQQ| SELECT 'hello world?' |]
         ret @== [Single (T.pack "hello world?")]

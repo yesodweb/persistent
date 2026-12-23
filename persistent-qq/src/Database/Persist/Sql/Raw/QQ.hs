@@ -1,4 +1,3 @@
-{-# LANGUAGE LambdaCase #-}
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TemplateHaskell #-}
 {-# OPTIONS_GHC -fno-warn-unused-imports #-}
@@ -21,12 +20,8 @@ module Database.Persist.Sql.Raw.QQ
     , ToRow (..)
     ) where
 
-import Control.Arrow (first)
-import qualified Data.List as List
+import qualified Data.Foldable as Foldable
 import Data.List.NonEmpty (NonEmpty (..), (<|))
-import qualified Data.List.NonEmpty as NonEmpty
-import Data.Monoid (mempty, (<>))
-import Data.Text (Text)
 import qualified Data.Text as Text
 import Language.Haskell.Meta.Parse
 import qualified Language.Haskell.TH as TH
@@ -43,6 +38,8 @@ import Database.Persist.Sql.Raw.Internal.QQ
     , renderQueryForBackend
     )
 
+-- | Produce the fields for one row in a @*{rows}@ splice. All rows
+-- within the splice must have the same number of fields.
 class ToRow a where
     toRow :: a -> NonEmpty PersistValue
 
@@ -96,65 +93,34 @@ parseStr a ('^' : '{' : xs) = Literal (reverse a) : parseHaskell TableName [] xs
 parseStr a ('@' : '{' : xs) = Literal (reverse a) : parseHaskell ColumnName [] xs
 parseStr a (x : xs) = parseStr (x : a) xs
 
-type Query = ([SqlPart], [[PersistValue]])
-
-interpolateValue :: (PersistField a) => a -> Query -> Query
-interpolateValue x (sql, vals) =
-    (SqlParams "?" : sql, [toPersistValue x] : vals)
-
-interpolateValues :: (PersistField a) => NonEmpty a -> Query -> Query
-interpolateValues xs (sql, vals) =
-    (SqlParams (mkPlaceholders values) : sql, NonEmpty.toList values : vals)
-  where
-    values = NonEmpty.map toPersistValue xs
-
-interpolateRows :: (ToRow a) => NonEmpty a -> Query -> Query
-interpolateRows xs (sql, vals) =
-    (SqlParams placeholders : sql, values : vals)
-  where
-    rows :: NonEmpty (NonEmpty PersistValue)
-    rows = NonEmpty.map toRow xs
-
-    n = NonEmpty.length rows
-    placeholders = n `timesCommaSeparated` mkPlaceholders (NonEmpty.head rows)
-    values = List.concatMap NonEmpty.toList $ NonEmpty.toList rows
-
-mkPlaceholders :: NonEmpty a -> Text
-mkPlaceholders values = "(" <> n `timesCommaSeparated` "?" <> ")"
-  where
-    n = NonEmpty.length values
-
-timesCommaSeparated :: Int -> Text -> Text
-timesCommaSeparated n = Text.intercalate "," . replicate n
-
 makeExpr :: TH.ExpQ -> [Token] -> TH.ExpQ
 makeExpr fun toks = do
     [|
         do
-            (sql, vals) <- $(go toks)
-            $(fun) (renderQueryForBackend sql) (concat vals)
+            parts <- $(go toks)
+            $(fun) (renderQueryForBackend parts) (concatMap Foldable.toList parts)
         |]
   where
     go :: [Token] -> TH.ExpQ
     go [] =
-        [|return ([], [])|]
+        [|return []|]
     go (Literal a : xs) =
-        [|first (SqlText (Text.pack a) :) <$> $(go xs)|]
+        [|(SqlText (Text.pack a) :) <$> $(go xs)|]
     go (Value a : xs) =
-        [|interpolateValue $(reifyExp a) <$> $(go xs)|]
+        [|(SqlParam (toPersistValue $(reifyExp a)) :) <$> $(go xs)|]
     go (Values a : xs) =
-        [|interpolateValues $(reifyExp a) <$> $(go xs)|]
+        [|(SqlValues (fmap toPersistValue $(reifyExp a)) :) <$> $(go xs)|]
     go (Rows a : xs) =
-        [|interpolateRows $(reifyExp a) <$> $(go xs)|]
+        [|(SqlRows (fmap toRow $(reifyExp a)) :) <$> $(go xs)|]
     go (ColumnName a : xs) =
         [|
             getFieldName $(reifyExp a) >>= \field ->
-                first (SqlText field :) <$> $(go xs)
+                (SqlText field :) <$> $(go xs)
             |]
     go (TableName a : xs) = do
         [|
             getTableName (error "record" :: $(TH.conT (TH.mkName a))) >>= \table ->
-                first (SqlText table :) <$> $(go xs)
+                (SqlText table :) <$> $(go xs)
             |]
 
 reifyExp :: String -> TH.Q TH.Exp
@@ -187,6 +153,17 @@ makeSimpleQQ fun = makeQQ [|\render vals -> render [] >>= \sql -> $(fun) sql val
 -- as text. On SQLite and MySQL, @SELECT ?@ also returns that string.
 -- SQLite numbered markers such as @?1@ become literal text, too. To use
 -- the same value twice, repeat the splice, as in @SELECT #{v}, #{v}@.
+--
+-- Write value splices where SQL expects values, without surrounding quotes.
+-- Splices inside strings, quoted identifiers or ordinary comments raise
+-- 'PersistInvalidField'. The template depends on the number of values and
+-- row widths. The backend receives the values separately in source order.
+--
+-- For ordinary data, including user input, use types such as @Text@ that
+-- produce bound values. A custom 'PersistField' or 'ToRow' instance can
+-- deliberately supply a 'PersistLiteral_' with 'Unescaped' or the legacy
+-- 'DbSpecific' tag. Some backends interpret those bytes as SQL. Only use
+-- those tags with trusted, application-controlled SQL.
 --
 -- In 'sqlQQ', @??@ still selects the columns of an 'Entity'. PostgreSQL
 -- also accepts the existing @??@ escape after the entity placeholders

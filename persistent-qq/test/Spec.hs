@@ -2,7 +2,7 @@
 {-# LANGUAGE QuasiQuotes #-}
 {-# LANGUAGE TypeFamilies #-}
 
-import Control.Monad (when)
+import Control.Monad (forM_, when)
 import Control.Monad.Logger (LoggingT, runLoggingT)
 import Control.Monad.Reader
 import Control.Monad.Trans.Resource
@@ -18,9 +18,20 @@ import qualified CodeGenTest
 import Database.Persist.Class.PersistEntity
 import Database.Persist.Sql
 import Database.Persist.Sql.Raw.QQ
+import Database.Persist.SqlBackend (emptySqlBackendHooks, setConnHooks)
+import Database.Persist.SqlBackend.Internal (SqlBackendHooks (hookGetStatement))
 import Database.Persist.Sqlite
 import PersistTestPetType
 import PersistentTestModels
+
+newtype Labels = Labels (NonEmpty Text)
+
+instance ToRow Labels where
+    toRow (Labels names) = fmap PersistText names
+
+invalidField :: PersistException -> Bool
+invalidField (PersistInvalidField _) = True
+invalidField _ = False
 
 main :: IO ()
 main = hspec spec
@@ -44,6 +55,72 @@ db actions = do
 spec :: Spec
 spec = describe "persistent-qq" $ do
     CodeGenTest.spec db
+    it "keeps the template fixed and binds rows, scalars and lists in order" $ db $ do
+        forM_ ["Ada", "O'Neil?", "café", "#{name}", ""] $ \name -> do
+            let
+                rows = (1 :: Int, name) :| [(2, "Lin")]
+                label = name <> "!"
+                excluded = (name <> "?") :| [name <> "??"]
+                expected =
+                    [ PersistInt64 1
+                    , PersistText name
+                    , PersistInt64 2
+                    , PersistText "Lin"
+                    , PersistText label
+                    , PersistText (name <> "?")
+                    , PersistText (name <> "??")
+                    ]
+                hooks =
+                    emptySqlBackendHooks
+                        { hookGetStatement = \_ sql stmt -> do
+                            sql
+                                `shouldBe` "WITH t(i,n) AS (VALUES (?,?),(?,?)) SELECT '?',n,? FROM t WHERE n NOT IN (?,?) ORDER BY i"
+                            pure
+                                stmt
+                                    { stmtQuery = \values -> do
+                                        liftIO $ values `shouldBe` expected
+                                        stmtQuery stmt values
+                                    }
+                        }
+            result <-
+                local
+                    (setConnHooks hooks)
+                    [sqlQQ|WITH t(i,n) AS (VALUES *{rows}) SELECT ?,n,#{label} FROM t WHERE n NOT IN %{excluded} ORDER BY i|]
+            liftIO $
+                result
+                    `shouldBe` [(Single ("?" :: Text), Single n, Single label) | n <- [name, "Lin"]]
+
+    it "keeps escaped splice syntax as literal text" $ db $ do
+        let
+            name = "Ada" :: Text
+        result <- [sqlQQ| SELECT '\#{name}', #{name} |]
+        liftIO $ result `shouldBe` [(Single ("#{name}" :: Text), Single name)]
+
+    it "rejects a quoted value before requesting a statement" $ do
+        let
+            name = "Ada" :: Text
+            hooks =
+                emptySqlBackendHooks
+                    { hookGetStatement = \_ _ stmt -> expectationFailure "requested a statement" >> pure stmt
+                    }
+            action = local (setConnHooks hooks) [sqlQQ| SELECT '#{name}' |]
+        (db action :: IO [Single Text]) `shouldThrow` invalidField
+
+    it "rejects a batch with different row widths even if the total count matches" $ do
+        let
+            rows = Labels ("A" :| ["B"]) :| [Labels ("C" :| []), Labels ("D" :| ["E", "F"])]
+        (db [sqlQQ| VALUES *{rows} |] :: IO [(Single Text, Single Text)])
+            `shouldThrow` invalidField
+
+    it "passes explicitly trusted literals to the backend unchanged" $ db $ do
+        let
+            expression = PersistLiteral_ Unescaped "1 + 2"
+            legacy = PersistLiteral_ DbSpecific "3 + 4"
+        -- SQLite binds both kinds of literal as text.
+        result <- [sqlQQ| SELECT #{expression}, #{legacy} |]
+        liftIO $
+            result `shouldBe` [(Single ("1 + 2" :: Text), Single ("3 + 4" :: Text))]
+
     it "sqlQQ/?-?" $ db $ do
         ret <- [sqlQQ| SELECT #{2 :: Int}+#{2 :: Int} |]
         liftIO $ ret @?= [Single (4 :: Int)]

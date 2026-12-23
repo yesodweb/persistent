@@ -10,6 +10,11 @@
     selects entity columns.
   * Render `queryResQQ` each time the result is acquired so changes to
     the connection's quoting rules take effect before binding parameters.
+  * Derive the placeholders and parameter order from the same splices.
+    A value splice inside quoted SQL or an ordinary comment, or a batch
+    with inconsistent row widths, now raises `PersistInvalidField` before
+    preparing the statement. Explicit `Unescaped` and legacy `DbSpecific`
+    literals retain their backend-specific behavior and require trusted SQL.
 
 ## 2.12.0.7
 * [#1601](https://github.com/yesodweb/persistent/pull/1601)

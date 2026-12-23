@@ -7,6 +7,7 @@ import Data.Acquire (with)
 import qualified Data.ByteString as BS
 import qualified Data.Conduit as C
 import qualified Data.Conduit.List as CL
+import Data.List.NonEmpty (NonEmpty (..))
 import MyInit
 import qualified PersistentTestModels as Models
 
@@ -204,6 +205,30 @@ spec = do
             warningCodes warnings @== [1292]
 
     describe "MySQL quasiquoters" $ do
+        it "keeps value order when reusing statements across quoting modes" $ db $ do
+            rawExecute "CREATE TEMPORARY TABLE qq_labels (i INT, label TEXT)" []
+            let
+                ids = (2 :: Int) :| [1]
+                modes =
+                    ["", "NO_BACKSLASH_ESCAPES", "NO_BACKSLASH_ESCAPES,ANSI_QUOTES", "ANSI_QUOTES"]
+            forM_ modes $ \mode -> do
+                rawExecute "SET SESSION sql_mode = ?" [PersistText mode]
+                let
+                    name = "O'Neil?" <> mode
+                    other = "café\\notes" :: Text
+                    rows = (1 :: Int, name) :| [(2, other)]
+                [executeQQ| INSERT INTO qq_labels VALUES *{rows} |]
+                result <-
+                    [sqlQQ| SELECT ?, label, #{name} FROM qq_labels WHERE i IN %{ids} ORDER BY i |]
+                result @== [(Single ("?" :: Text), Single n, Single name) | n <- [name, other]]
+                deleted <- [executeCountQQ| DELETE FROM qq_labels WHERE i IN %{ids} |]
+                deleted @== 2
+        it "keeps explicitly trusted literal handling in the driver" $ db $ do
+            let
+                expression = PersistLiteral_ Unescaped "1 + 2"
+                legacy = PersistLiteral_ DbSpecific "3 + 4"
+            result <- [sqlQQ| SELECT #{expression}, #{legacy} |]
+            result @== [(Single (3 :: Int), Single (7 :: Int))]
         it "keeps operators separate across a splice when locating escaped quotes" $ db $ do
             rawExecute "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'" []
             rows <- [sqlQQ| SELECT -#{3 :: Int}- 1, 'x\\', ? |]

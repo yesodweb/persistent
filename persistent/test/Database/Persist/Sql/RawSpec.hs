@@ -1,9 +1,12 @@
 module Database.Persist.Sql.RawSpec where
 
 import Control.Exception (evaluate)
+import Control.Monad (forM_)
+import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Text as T
 import Database.Persist.Sql.Raw.Internal
 import Database.Persist.Sql.Raw.Internal.QQ (SqlPart (..), renderQuery)
+import Database.Persist.Types (PersistException (PersistInvalidField))
 import Test.Hspec
 
 spec :: Spec
@@ -28,13 +31,44 @@ spec = describe "Sql.Raw" $ do
                 `shouldThrow` errorCall "rawSql: missing '??' entity placeholders (1 remaining)"
 
     describe "renderQuery" $ do
+        it "renders placeholders without inspecting parameter contents" $ do
+            let
+                value = error "renderer forced a parameter"
+                pair = value :| [value]
+                parts =
+                    [ SqlText "WITH t(a,b) AS (VALUES "
+                    , SqlRows (pair :| [pair])
+                    , SqlText ") SELECT "
+                    , SqlParam value
+                    , SqlText " FROM t WHERE a IN "
+                    , SqlValues pair
+                    ]
+            forM_ [SQLite, PostgreSQL True, MySQL False False] $ \dialect ->
+                renderQuery dialect parts []
+                    `shouldBe` "WITH t(a,b) AS (VALUES (?,?),(?,?)) SELECT ? FROM t WHERE a IN (?,?)"
+        it "rejects value splices in strings, identifiers and ordinary comments" $ do
+            let
+                invalid (PersistInvalidField _) = True
+                invalid _ = False
+                values = () :| []
+                splices = [SqlParam (), SqlValues values, SqlRows (values :| [])]
+                check dialect prefix suffix =
+                    forM_ splices $ \splice ->
+                        evaluate (renderQuery dialect [SqlText prefix, splice, SqlText suffix] [])
+                            `shouldThrow` invalid
+            check SQLite "SELECT '" "'"
+            check SQLite "SELECT [" "]"
+            check (PostgreSQL True) "SELECT $tag$" "$tag$"
+            check (PostgreSQL True) "SELECT /* " " */ 1"
+            check (MySQL False False) "SELECT 1 # " "\n"
+            check (MySQL False False) "SELECT `" "`"
         it "keeps a comment open across an identifier splice" $
             renderQuery
                 (PostgreSQL True)
                 [ SqlText "SELECT /* "
                 , SqlText "\"person\""
                 , SqlText " ?? */ doc @? "
-                , SqlParams "?"
+                , SqlParam ()
                 , SqlText ", ??"
                 ]
                 ["person.id"]
@@ -45,7 +79,7 @@ spec = describe "Sql.Raw" $ do
         it "keeps existing operator escapes and generated placeholders" $
             renderQuery
                 (PostgreSQL True)
-                [SqlText "SELECT doc ??| ARRAY['a'] AND id IN ", SqlParams "(?,?)"]
+                [SqlText "SELECT doc ??| ARRAY['a'] AND id IN ", SqlValues (() :| [()])]
                 []
                 `shouldBe` "SELECT doc ??| ARRAY['a'] AND id IN (?,?)"
 
