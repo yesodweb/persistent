@@ -13,7 +13,7 @@ module Database.Persist.Sql.Raw.Internal
     , SqlDialect (..)
     , getSqlDialect
     , setSqlDialect
-    , hasEscapedQuote
+    , needsSqlMode
     , fragments
     ) where
 
@@ -131,20 +131,32 @@ getSqlDialect
 getSqlDialect sql = do
     backend <- getRDBMS
     readDialect <- Vault.lookup dialectKey <$> getConnVault
-    case readDialect of
-        Just action | any hasEscapedQuote sql && any (T.any (== '?')) sql -> liftIO action
-        _ -> pure $ case backend of
+    let
+        standard = case backend of
             "postgresql" -> PostgreSQL True
             "sqlite" -> SQLite
             "mysql" -> MySQL False False
             _ -> Other
+    case readDialect of
+        Just action | needsSqlMode standard sql -> liftIO action
+        _ -> pure standard
 
--- | Backslash handling can only change placeholder positions if a backslash
--- precedes a quote. Avoid consulting the session on ordinary queries.
+-- | Check whether the session's backslash rules can affect placeholders.
+-- On MySQL even a mode lookup can clear SHOW WARNINGS, so exclude comments
+-- and backtick identifiers before consulting the connection.
 --
 -- @since 2.18.1.2
-hasEscapedQuote :: Text -> Bool
-hasEscapedQuote sql = T.isInfixOf "\\'" sql || T.isInfixOf "\\\"" sql
+needsSqlMode :: SqlDialect -> [Text] -> Bool
+needsSqlMode dialect sql =
+    any hasEscape sql && any (T.any (== '?')) sql && case dialect of
+        MySQL{} -> any escapedString (fragments dialect (T.concat sql))
+        _ -> True
+  where
+    hasEscape s = T.isInfixOf "\\'" s || T.isInfixOf "\\\"" s
+    escapedString (Verbatim s)
+        | "'" `T.isPrefixOf` s = "\\'" `T.isInfixOf` s
+        | "\"" `T.isPrefixOf` s = "\\\"" `T.isInfixOf` s
+    escapedString _ = False
 
 -- | A quote in a comment or an identifier must not hide a placeholder.
 -- Square brackets quote identifiers in SQLite, but may contain SQL

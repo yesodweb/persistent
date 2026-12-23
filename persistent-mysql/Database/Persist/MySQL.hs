@@ -85,7 +85,7 @@ import Database.Persist.Sql.Raw.Internal
     ( Fragment (..)
     , SqlDialect (MySQL)
     , fragments
-    , hasEscapedQuote
+    , needsSqlMode
     , setSqlDialect
     )
 import Database.Persist.Sql.Types.Internal (makeIsolationLevelStatement)
@@ -219,7 +219,7 @@ prepare' conn dialect sql = do
     let
         standard = MySQL False False
         ordinary = prepareQuery standard sql
-        needsQuotes = hasEscapedQuote sql && T.any (== '?') sql
+        needsQuotes = needsSqlMode standard [sql]
         hasVersionGuard = "/*!" `T.isInfixOf` sql
         getQuery vals = do
             mode <- currentDialect conn dialect (not needsQuotes && readsDiagnostics)

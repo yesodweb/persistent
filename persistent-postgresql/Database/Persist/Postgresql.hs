@@ -126,7 +126,7 @@ import Database.Persist.Sql
 import Database.Persist.Sql.Raw.Internal
     ( SqlDialect (PostgreSQL)
     , escapePostgresqlPlaceholdersWith
-    , hasEscapedQuote
+    , needsSqlMode
     , setSqlDialect
     )
 import qualified Database.Persist.Sql.Util as Util
@@ -558,7 +558,7 @@ prepare' conn sql = do
         standard = prepare (PostgreSQL True)
         legacy = prepare (PostgreSQL False)
         getQuery
-            | hasEscapedQuote sql && T.any (== '?') sql = do
+            | needsSqlMode (PostgreSQL True) [sql] = do
                 dialect <- postgresqlDialect conn
                 pure $ if dialect == PostgreSQL False then legacy else standard
             | otherwise = pure standard

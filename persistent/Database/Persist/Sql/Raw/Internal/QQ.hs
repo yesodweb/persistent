@@ -32,8 +32,13 @@ renderQueryForBackend
     :: (MonadIO m, MonadReader backend m, BackendCompatible SqlBackend backend)
     => [SqlPart] -> [Text] -> m Text
 renderQueryForBackend parts columns = do
-    dialect <- getSqlDialect [s | SqlText s <- parts]
+    -- Dropping a splice could turn two subtraction signs into a comment
+    -- and hide a mode-dependent string later on the line.
+    dialect <- getSqlDialect (map partText parts)
     pure $ renderQuery dialect parts columns
+  where
+    partText (SqlText s) = s
+    partText (SqlParams s) = s
 
 -- | Only the original @??@s can select entities. Escaping a PostgreSQL
 -- operator before expanding those placeholders would turn it into one.

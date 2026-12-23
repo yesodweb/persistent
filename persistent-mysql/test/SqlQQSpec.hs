@@ -150,6 +150,14 @@ spec = do
             warningCodes warnings @== [1292]
             ret <- rawSql "SELECT @num, 'x\\', ?" [PersistInt64 7]
             ret @== [(Single (1 :: Int), Single ("x\\" :: Text), Single (7 :: Int))]
+        it "ignores escaped quotes in comments on diagnostic queries" $ db $ do
+            rawExecute "PREPARE warn FROM 'SET @a = CAST(''quota'' AS SIGNED)'" []
+            rawExecute "EXECUTE warn" []
+            direct <- rawSql "/* who\\'s asking? */ SHOW WARNINGS" []
+            warningCodes direct @== [1292]
+            quoted <- [sqlQQ| /* who\\'s asking? */ SHOW WARNINGS |]
+            warningCodes quoted @== [1292]
+            rawExecute "DEALLOCATE PREPARE warn" []
         it "preserves row counts in a parameterized query after a mode change" $ db $ do
             rawExecute "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'" []
             ret <- rawSql "SELECT ROW_COUNT(), 'x\\', ?" [PersistInt64 7]
@@ -173,6 +181,10 @@ spec = do
             warningCodes warnings @== [1292]
 
     describe "MySQL quasiquoters" $ do
+        it "keeps operators separate across a splice when locating escaped quotes" $ db $ do
+            rawExecute "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'" []
+            rows <- [sqlQQ| SELECT -#{3 :: Int}- 1, 'x\\', ? |]
+            rows @== [(Single (-4 :: Int), Single ("x\\" :: Text), Single ("?" :: Text))]
         it "binds text and binary values under NO_BACKSLASH_ESCAPES" $ db $ do
             let
                 value = "who's asking?\\café\0" :: Text
