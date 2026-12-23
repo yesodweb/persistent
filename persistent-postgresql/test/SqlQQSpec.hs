@@ -15,6 +15,9 @@ import Test.Hspec (runIO)
 spec :: Spec
 spec = do
     describe "rawSql PostgreSQL placeholders" $ do
+        it "recognizes non-ASCII dollar quote tags" $ runConnAssert $ do
+            ret <- rawSql "SELECT $€$who's asking?$€$, ?::int" [PersistInt64 7]
+            ret @== [(Single ("who's asking?" :: T.Text), Single (7 :: Int))]
         it "binds a parameter after a continued escape string" $ runConnAssert $ do
             ret <- rawSql "SELECT E'it'\n'\\'s?', ?::int" [PersistInt64 7]
             ret @== [(Single ("it's?" :: T.Text), Single (7 :: Int))]
@@ -48,6 +51,18 @@ spec = do
 
 legacyStringSpec :: Spec
 legacyStringSpec = do
+    it "renders queryResQQ using the mode at acquisition" $ runConnAssert $ do
+        let
+            n = 4 :: Int
+        rawExecute "SET LOCAL standard_conforming_strings = on" []
+        result <-
+            [queryResQQ| SELECT 'a\\' -- ', '{}'::jsonb ? 'x' -- end
+                               , #{n} |]
+        firstRows <- liftIO $ with result $ \source -> C.runConduit $ source C..| CL.consume
+        firstRows @== [[PersistText "a\\", PersistInt64 4]]
+        rawExecute "SET LOCAL standard_conforming_strings = off" []
+        rows <- liftIO $ with result $ \source -> C.runConduit $ source C..| CL.consume
+        rows @== [[PersistText "a' -- ", PersistBool False, PersistInt64 4]]
     it "respects standard_conforming_strings for entities and values" $ runConnAssert $ do
         person <- insertEntity $ Models.Person "Zacarias" 93 Nothing
         table <- getTableName (entityVal person)

@@ -6,6 +6,8 @@
   * Keep entity and value placeholders after a continued `E'...'` string
     working across newlines and line comments. Follow the connection's
     `standard_conforming_strings` setting for ordinary string literals.
+  * Recognize PostgreSQL backtick operators and non-ASCII dollar quote
+    tags when locating placeholders.
 
 # 2.14.3.1
 

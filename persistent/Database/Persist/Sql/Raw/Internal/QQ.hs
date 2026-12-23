@@ -4,8 +4,9 @@
 -- @since 2.18.1.2
 module Database.Persist.Sql.Raw.Internal.QQ
     ( SqlPart (..)
-    , getQueryRenderer
+    , renderQueryForBackend
     , renderQuery
+    , rawQueryResWith
     , rawSqlWith
     ) where
 
@@ -14,7 +15,7 @@ import Control.Monad.Reader (MonadReader)
 import Data.Text (Text)
 import qualified Data.Text as T
 import Database.Persist.Class.PersistStore (BackendCompatible)
-import Database.Persist.Sql.Raw (rawSqlWith)
+import Database.Persist.Sql.Raw (rawQueryResWith, rawSqlWith)
 import Database.Persist.Sql.Raw.Internal
 import Database.Persist.SqlBackend (SqlBackend)
 
@@ -27,12 +28,12 @@ data SqlPart = SqlText Text | SqlParams Text
 -- filling in the entity column lists.
 --
 -- @since 2.18.1.2
-getQueryRenderer
+renderQueryForBackend
     :: (MonadIO m, MonadReader backend m, BackendCompatible SqlBackend backend)
-    => [SqlPart] -> m ([Text] -> Text)
-getQueryRenderer parts = do
+    => [SqlPart] -> [Text] -> m Text
+renderQueryForBackend parts columns = do
     dialect <- getSqlDialect [s | SqlText s <- parts]
-    pure $ renderQuery dialect parts
+    pure $ renderQuery dialect parts columns
 
 -- | Only the original @??@s can select entities. Escaping a PostgreSQL
 -- operator before expanding those placeholders would turn it into one.
@@ -67,14 +68,9 @@ renderQuery dialect parts columns =
         | PostgreSQL{} <- dialect, "?" `T.isPrefixOf` s = "? "
     separate s _ = s
 
--- SQLite and MySQL treat a bare question mark as a positional parameter.
--- Quote each run together so that adjacent quotes do not add an apostrophe.
+-- The scanner keeps each run of question marks and any SQLite parameter
+-- number in its own fragment. Quote the entire fragment as one literal.
 quoteQuestionMarks :: Text -> Text
 quoteQuestionMarks s
-    | T.any (== '?') s = T.concat $ map quote $ T.groupBy sameKind s
+    | "?" `T.isPrefixOf` s = "'" <> s <> "'"
     | otherwise = s
-  where
-    sameKind a b = (a == '?') == (b == '?')
-    quote t
-        | "?" `T.isPrefixOf` t = "'" <> t <> "'"
-        | otherwise = t

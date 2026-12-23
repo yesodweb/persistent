@@ -73,6 +73,19 @@ spec = describe "persistent-qq" $ do
         ret <- [sqlQQ| SELECT ?, #{value} |]
         liftIO $ ret @?= [(Single ("?" :: Text), Single value)]
 
+    it "sqlQQ treats an entire numbered SQLite marker as text" $ db $ do
+        let
+            value = "bound" :: Text
+        ret <- [sqlQQ| SELECT #{value}, ?1, ?123 |]
+        liftIO $
+            ret @?= [(Single value, Single ("?1" :: Text), Single ("?123" :: Text))]
+
+    it "rawSql still supports numbered SQLite parameters" $ db $ do
+        let
+            value = "bound" :: Text
+        ret <- rawSql "SELECT ?, ?1" [PersistText value]
+        liftIO $ ret @?= [(Single value, Single value)]
+
     it "sqlQQ leaves bracketed SQLite identifiers alone" $ db $ do
         ret <- [sqlQQ| SELECT [who?] FROM (SELECT 'me' AS "who?") |]
         liftIO $ ret @?= [Single ("me" :: Text)]

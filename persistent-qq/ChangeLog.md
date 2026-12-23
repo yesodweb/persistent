@@ -5,7 +5,11 @@
   * Handwritten question marks no longer consume values bound by `#{...}`,
     `%{...}` or `*{...}`. Use PostgreSQL operators such as `doc ? #{key}`,
     `?|` and `?&` directly. On SQLite and MySQL a standalone `?` gives the
-    literal string `'?'`. In `sqlQQ`, `??` still selects entity columns.
+    literal string `'?'`. On SQLite, `?1` also gives the literal string
+    `'?1'`. Repeat a splice to bind its value twice. In `sqlQQ`, `??` still
+    selects entity columns.
+  * Render `queryResQQ` each time the result is acquired so changes to
+    the connection's quoting rules take effect before binding parameters.
 
 ## 2.12.0.7
 * [#1601](https://github.com/yesodweb/persistent/pull/1601)

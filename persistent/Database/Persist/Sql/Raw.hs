@@ -4,7 +4,7 @@ import Control.Exception (throwIO)
 import Control.Monad (liftM, when)
 import Control.Monad.IO.Class (MonadIO, liftIO)
 import Control.Monad.Logger (logDebugNS, runLoggingT)
-import Control.Monad.Reader (MonadReader, ReaderT, ask)
+import Control.Monad.Reader (MonadReader, ReaderT, ask, runReaderT)
 import Control.Monad.Trans.Resource (MonadResource, release)
 import Data.Acquire (Acquire, allocateAcquire, mkAcquire, with)
 import Data.Conduit
@@ -39,10 +39,23 @@ rawQueryRes
     => Text
     -> [PersistValue]
     -> ReaderT env m1 (Acquire (ConduitM () [PersistValue] m2 ()))
-rawQueryRes sql vals = do
-    conn <- projectBackend `liftM` ask
+rawQueryRes sql = rawQueryResWith (pure sql)
+
+-- | Render the SQL as part of acquisition. A query can be acquired after
+-- the connection's quoting rules have changed, or acquired more than once.
+--
+-- @since 2.18.1.2
+rawQueryResWith
+    :: (MonadIO m1, MonadIO m2, BackendCompatible SqlBackend env)
+    => ReaderT env IO Text
+    -> [PersistValue]
+    -> ReaderT env m1 (Acquire (ConduitM () [PersistValue] m2 ()))
+rawQueryResWith render vals = do
+    env <- ask
     let
+        conn = projectBackend env
         make = do
+            sql <- runReaderT render env
             runLoggingT
                 (logDebugNS (pack "SQL") $ T.append sql $ pack $ "; " ++ show vals)
                 (connLogFunc conn)

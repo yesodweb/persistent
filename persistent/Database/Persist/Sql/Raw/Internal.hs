@@ -18,11 +18,11 @@ module Database.Persist.Sql.Raw.Internal
     ) where
 
 import Control.Applicative ((<|>))
-import Control.Monad (guard, void)
+import Control.Monad (guard, void, when)
 import Control.Monad.IO.Class (MonadIO, liftIO)
 import Control.Monad.Reader (MonadReader)
 import qualified Data.Attoparsec.Text as A
-import Data.Char (isAlphaNum, isControl, isSpace)
+import Data.Char (isAlphaNum, isControl, isDigit, isSpace)
 import Data.Text (Text)
 import qualified Data.Text as T
 import qualified Data.Vault.Strict as Vault
@@ -164,6 +164,9 @@ fragments dialect sql =
     mysql = case dialect of
         MySQL{} -> True
         _ -> False
+    backtickNames = case dialect of
+        PostgreSQL{} -> False
+        _ -> True
     usesBackslashes quote = case dialect of
         PostgreSQL standard -> quote == '\'' && not standard
         MySQL noEscapes ansi -> not noEscapes && (quote == '\'' || not ansi)
@@ -171,29 +174,40 @@ fragments dialect sql =
 
     fragment =
         Verbatim . fst <$> A.match quoted
+            <|> Plain . fst <$> A.match questionMarks
             <|> Plain <$> A.takeWhile1 isIdentifier
             <|> Plain <$> A.takeWhile1 isPunctuation
             <|> Plain . T.singleton <$> A.anyChar
     -- Keep identifiers together so the last letter of a word cannot
     -- introduce an E'...' string, or a '$' inside it start a dollar quote.
-    isIdentifier c = isAlphaNum c || c == '_' || c == '$'
+    -- PostgreSQL accepts any non-ASCII byte in an identifier or dollar tag.
+    isIdentifier c = isAlphaNum c || c == '_' || c == '$' || (postgres && c >= '\x80')
     isPunctuation c =
         not
             ( isIdentifier c
-                || c `elem` ("'\"`-/" :: String)
+                || c `elem` ("?'\"`-/" :: String)
                 || (dialect == SQLite && c == '[')
                 || (mysql && c == '#')
             )
 
+    -- A SQLite parameter can include a decimal index. Keep the index with
+    -- the question mark so a quasiquote can quote the whole token.
+    questionMarks = do
+        _ <- A.takeWhile1 (== '?')
+        when (dialect == SQLite) (A.skipWhile isDigit)
+
     quoted =
         A.string "--" *> dashComment
             <|> guard mysql *> A.char '#' *> lineComment
+            -- The body of a MySQL executable comment is SQL. Leave the
+            -- version check to the server, just as for a direct query.
+            <|> guard mysql *> A.string "/*!" *> A.skipWhile isDigit
             <|> A.string "/*" *> blockComment
             <|> guard postgres *> A.char '$' *> dollarQuote
             <|> guard postgres *> A.asciiCI "E'" *> escapeString
             <|> A.char '\'' *> stringLiteral '\'' (usesBackslashes '\'')
             <|> A.char '"' *> stringLiteral '"' (usesBackslashes '"')
-            <|> A.char '`' *> untilChar '`'
+            <|> guard backtickNames *> A.char '`' *> untilChar '`'
             <|> guard (dialect == SQLite) *> A.char '[' *> untilChar ']'
 
     -- A bare carriage return only ends a line comment in PostgreSQL.
@@ -226,7 +240,7 @@ fragments dialect sql =
 
     -- PostgreSQL dollar-quoted strings use their opening tag verbatim.
     dollarQuote = do
-        tag <- A.takeWhile (\c -> isAlphaNum c || c == '_')
+        tag <- A.takeWhile (\c -> isIdentifier c && c /= '$')
         _ <- A.char '$'
         let
             end = "$" <> tag <> "$"

@@ -56,6 +56,9 @@ spec = describe "Sql.Raw" $ do
         it "handles escaped quotes and dollar-quoted strings" $
             escapePostgresqlPlaceholders "SELECT E'it\\'s?', $$?$$, $tag$'?$tag$, ?"
                 `shouldBe` "SELECT E'it\\'s??', $$??$$, $tag$'??$tag$, ?"
+        it "allows backtick operators and non-ASCII dollar quote tags" $
+            escapePostgresqlPlaceholders "SELECT 2 ` ?, $€$who's asking?$€$, ?"
+                `shouldBe` "SELECT 2 ` ?, $€$who's asking??$€$, ?"
         it "carries an escape prefix across line comments and multiple continuations" $
             escapePostgresqlPlaceholders "SELECT e'it' -- ?\r\n  -- ?\n '\\'s'\n '\\'?', ?"
                 `shouldBe` "SELECT e'it' -- ??\r\n  -- ??\n '\\'s'\n '\\'??', ?"

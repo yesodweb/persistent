@@ -38,8 +38,9 @@ import Database.Persist.Class (toPersistValue)
 import Database.Persist.Sql
 import Database.Persist.Sql.Raw.Internal.QQ
     ( SqlPart (..)
-    , getQueryRenderer
+    , rawQueryResWith
     , rawSqlWith
+    , renderQueryForBackend
     )
 
 class ToRow a where
@@ -131,8 +132,7 @@ makeExpr fun toks = do
     [|
         do
             (sql, vals) <- $(go toks)
-            render <- getQueryRenderer sql
-            $(fun) render (concat vals)
+            $(fun) (renderQueryForBackend sql) (concat vals)
         |]
   where
     go :: [Token] -> TH.ExpQ
@@ -171,6 +171,10 @@ makeQQ x =
         (error "Cannot use qc as a type")
         (error "Cannot use qc as a dec")
 
+-- These queries run immediately and do not expand entity selections.
+makeSimpleQQ :: TH.ExpQ -> QuasiQuoter
+makeSimpleQQ fun = makeQQ [|\render vals -> render [] >>= \sql -> $(fun) sql vals|]
+
 -- | Run 'rawSql' with splices for values, tables and columns.
 --
 -- Use @#{value}@ to bind a parameter. A question mark written in the
@@ -181,6 +185,8 @@ makeQQ x =
 --
 -- Here only @key@ is bound. Use @SELECT \'?\'@ to return a question mark
 -- as text. On SQLite and MySQL, @SELECT ?@ also returns that string.
+-- SQLite numbered markers such as @?1@ become literal text, too. To use
+-- the same value twice, repeat the splice, as in @SELECT #{v}, #{v}@.
 --
 -- In 'sqlQQ', @??@ still selects the columns of an 'Entity'. PostgreSQL
 -- also accepts the existing @??@ escape after the entity placeholders
@@ -223,28 +229,30 @@ makeQQ x =
 --
 -- @since 2.9.0
 sqlQQ :: QuasiQuoter
-sqlQQ = makeQQ [|\render -> rawSqlWith (pure . render)|]
+sqlQQ = makeQQ [|rawSqlWith|]
 
 -- | Analoguous to 'Database.Persist.Sql.rawExecute'
 --
 -- @since 2.9.0
 executeQQ :: QuasiQuoter
-executeQQ = makeQQ [|\render -> rawExecute (render [])|]
+executeQQ = makeSimpleQQ [|rawExecute|]
 
 -- | Analoguous to 'Database.Persist.Sql.rawExecuteCount'
 --
 -- @since 2.9.0
 executeCountQQ :: QuasiQuoter
-executeCountQQ = makeQQ [|\render -> rawExecuteCount (render [])|]
+executeCountQQ = makeSimpleQQ [|rawExecuteCount|]
 
 -- | Analoguous to 'Database.Persist.Sql.rawQuery'
 --
 -- @since 2.9.0
 queryQQ :: QuasiQuoter
-queryQQ = makeQQ [|\render -> rawQuery (render [])|]
+queryQQ = makeSimpleQQ [|rawQuery|]
 
 -- | Analoguous to 'Database.Persist.Sql.rawQueryRes'
 --
+-- The query uses the connection's quoting rules at each acquisition.
+--
 -- @since 2.9.0
 queryResQQ :: QuasiQuoter
-queryResQQ = makeQQ [|\render -> rawQueryRes (render [])|]
+queryResQQ = makeQQ [|\render -> rawQueryResWith (render [])|]
