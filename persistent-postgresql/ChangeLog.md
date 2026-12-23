@@ -1,5 +1,13 @@
 # Changelog for persistent-postgresql
 
+# 2.14.3.2
+
+* [#1657](https://github.com/yesodweb/persistent/pull/1657)
+  * Fix migrations that tried to recreate a unique constraint, or a foreign key
+    with a `constraint=` name, on every run when its name was longer than the 63
+    bytes that Postgres keeps. Fixes
+    [#1515](https://github.com/yesodweb/persistent/issues/1515).
+
 # 2.14.3.1
 
 * [#1375](https://github.com/yesodweb/persistent/pull/1375)

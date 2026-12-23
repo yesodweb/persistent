@@ -14,6 +14,7 @@ import Control.Monad
 import Control.Monad.Except
 import Control.Monad.IO.Class
 import Data.Acquire (with)
+import qualified Data.ByteString as B
 import Data.Conduit
 import qualified Data.Conduit.List as CL
 import Data.Either (partitionEithers)
@@ -761,6 +762,20 @@ getAlters defs def (c1, u1) (c2, u2) =
 maximumIdentifierLength :: Int
 maximumIdentifierLength = 63
 
+-- | Truncate a constraint name the way Postgres does: to at most
+-- 'maximumIdentifierLength' bytes, without splitting a multibyte character.
+--
+-- Postgres stores the truncated name, so we have to use it as well. Otherwise
+-- we don't find the constraint in the database, and try to create it again.
+--
+-- @since 2.14.3.2
+truncateConstraintName :: ConstraintNameDB -> ConstraintNameDB
+truncateConstraintName (ConstraintNameDB name)
+    | B.length (T.encodeUtf8 name) <= maximumIdentifierLength =
+        ConstraintNameDB name
+    | otherwise =
+        truncateConstraintName $ ConstraintNameDB $ T.dropEnd 1 name
+
 -- | Intelligent comparison of SQL types, to account for SqlInt32 vs SqlOther integer
 sqlTypeEq :: SqlType -> SqlType -> Bool
 sqlTypeEq x y =
@@ -831,8 +846,17 @@ postgresMkColumns
     -> EntityDef
     -> ([Column], [UniqueDef], [ForeignDef])
 postgresMkColumns overrides allDefs t =
-    mkColumns allDefs t $
-        setBackendSpecificForeignKeyName refName overrides
+    (map truncateReference columns, map truncateUnique uniques, foreigns)
+  where
+    (columns, uniques, foreigns) =
+        mkColumns allDefs t $
+            setBackendSpecificForeignKeyName refName overrides
+    truncateReference col =
+        col{cReference = truncateReferenceName <$> cReference col}
+    truncateReferenceName ref =
+        ref{crConstraintName = truncateConstraintName (crConstraintName ref)}
+    truncateUnique unique =
+        unique{uniqueDBName = truncateConstraintName (uniqueDBName unique)}
 
 -- | Check if a column name is listed as the "safe to remove" in the entity
 -- list.

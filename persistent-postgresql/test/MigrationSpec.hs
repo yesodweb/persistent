@@ -71,6 +71,26 @@ FKChildV2 sql=migration_fk_child
 
 ExplicitPrimaryKey sql=explicit_primary_key
     Id Text
+
+-- The names of these constraints are longer than Postgres allows
+LongUnique sql=migration_long_unique
+    field1 Int
+    field2 Int
+    UniqueAnExtremelyFantasticallySuperLongConstraintNameForPostgres field1
+
+-- Simulate adding a field to an existing unique constraint
+LongUniqueV2 sql=migration_long_unique
+    field1 Int
+    field2 Int
+    UniqueV2 field1 field2 sql=unique_an_extremely_fantastically_super_long_constraint_name_for_postgres
+
+-- The limit of 63 bytes falls in the middle of a two byte character
+LongUniqueMultibyte sql=migration_long_unique_multibyte
+    field1 Int
+    UniqueMultibyte field1 sql=my_unique_äöüäöüäöüäöüäöüäöüäöüäöüäöüäöü
+
+LongForeignKey sql=migration_long_foreign_key
+    parentId FKParentId constraint=an_extremely_fantastically_super_long_foreign_key_constraint_name
 |]
 
 userEntityDef :: EntityDef
@@ -704,3 +724,36 @@ spec = describe "MigrationSpec" $ do
                     `shouldBe` [ "ALTER TABLE \"migration_fk_child\" ADD COLUMN \"parent_id\" INT8 NOT NULL"
                                , "ALTER TABLE \"migration_fk_child\" ADD CONSTRAINT \"migration_fk_child_parent_id_fkey\" FOREIGN KEY(\"parent_id\") REFERENCES \"migration_fk_parent\"(\"id\") ON DELETE CASCADE  ON UPDATE CASCADE"
                                ]
+
+    describe "constraint names longer than Postgres allows (#1515)" $ do
+        let
+            isIdempotent entities = runConnAssert $ do
+                let
+                    migration = migrateModels entities
+                void $ runMigrationSilent migration
+                again <- getMigration migration
+                again `shouldBe` []
+
+        it "doesn't recreate unique constraints" $
+            isIdempotent [entityDef (Proxy :: Proxy LongUnique)]
+
+        it "doesn't recreate unique constraints with multibyte names" $
+            isIdempotent [entityDef (Proxy :: Proxy LongUniqueMultibyte)]
+
+        it "doesn't recreate foreign keys" $
+            isIdempotent
+                [fkParentEntityDef, entityDef (Proxy :: Proxy LongForeignKey)]
+
+        it "updates unique constraints when their fields change" $ runConnAssert $ do
+            let
+                migration = migrateModels [entityDef (Proxy :: Proxy LongUniqueV2)]
+            void $
+                runMigrationSilent $
+                    migrateModels [entityDef (Proxy :: Proxy LongUnique)]
+            alters <- runMigrationSilent migration
+            alters
+                `shouldBe` [ "ALTER TABLE \"migration_long_unique\" DROP CONSTRAINT \"unique_an_extremely_fantastically_super_long_constraint_name_fo\""
+                           , "ALTER TABLE \"migration_long_unique\" ADD CONSTRAINT \"unique_an_extremely_fantastically_super_long_constraint_name_fo\" UNIQUE(\"field1\",\"field2\")"
+                           ]
+            again <- getMigration migration
+            again `shouldBe` []
