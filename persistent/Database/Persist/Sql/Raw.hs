@@ -4,7 +4,7 @@ import Control.Exception (throwIO)
 import Control.Monad (liftM, when)
 import Control.Monad.IO.Class (MonadIO, liftIO)
 import Control.Monad.Logger (logDebugNS, runLoggingT)
-import Control.Monad.Reader (MonadReader, ReaderT, ask)
+import Control.Monad.Reader (MonadReader, ReaderT, ask, runReaderT)
 import Control.Monad.Trans.Resource (MonadResource, release)
 import Data.Acquire (Acquire, allocateAcquire, mkAcquire, with)
 import Data.Conduit
@@ -15,7 +15,10 @@ import qualified Data.Text as T
 
 import Database.Persist
 import Database.Persist.Sql.Class
-import Database.Persist.Sql.Raw.Internal (substituteEntityPlaceholders)
+import Database.Persist.Sql.Raw.Internal
+    ( getSqlDialect
+    , substituteEntityPlaceholdersWith
+    )
 import Database.Persist.Sql.Types
 import Database.Persist.Sql.Types.Internal
 import Database.Persist.SqlBackend.Internal.StatementCache
@@ -36,10 +39,23 @@ rawQueryRes
     => Text
     -> [PersistValue]
     -> ReaderT env m1 (Acquire (ConduitM () [PersistValue] m2 ()))
-rawQueryRes sql vals = do
-    conn <- projectBackend `liftM` ask
+rawQueryRes sql = rawQueryResWith (pure sql)
+
+-- | Render the SQL as part of acquisition. A query can be acquired after
+-- the connection's quoting rules have changed, or acquired more than once.
+--
+-- @since 2.18.1.2
+rawQueryResWith
+    :: (MonadIO m1, MonadIO m2, BackendCompatible SqlBackend env)
+    => ReaderT env IO Text
+    -> [PersistValue]
+    -> ReaderT env m1 (Acquire (ConduitM () [PersistValue] m2 ()))
+rawQueryResWith render vals = do
+    env <- ask
     let
+        conn = projectBackend env
         make = do
+            sql <- runReaderT render env
             runLoggingT
                 (logDebugNS (pack "SQL") $ T.append sql $ pack $ "; " ++ show vals)
                 (connLogFunc conn)
@@ -230,7 +246,23 @@ rawSql
     -> [PersistValue]
     -- ^ Values to fill the placeholders.
     -> ReaderT backend m [a]
-rawSql stmt = run
+rawSql stmt = rawSqlWith render
+  where
+    render [] = pure stmt
+    render columns = do
+        dialect <- getSqlDialect [stmt]
+        pure $ substituteEntityPlaceholdersWith dialect columns stmt
+
+-- | Run a query that renders its own entity selection placeholders.
+-- The renderer receives the escaped column lists in result order.
+--
+-- @since 2.18.1.2
+rawSqlWith
+    :: (RawSql a, MonadIO m, BackendCompatible SqlBackend backend)
+    => ([Text] -> ReaderT backend m Text)
+    -> [PersistValue]
+    -> ReaderT backend m [a]
+rawSqlWith render = run
   where
     getType :: (x -> m [a]) -> a
     getType = error "rawSql.getType"
@@ -239,10 +271,9 @@ rawSql stmt = run
     process = rawSqlProcessRow
 
     withStmt' colSubsts params sink = do
+        sql <- render colSubsts
         srcRes <- rawQueryRes sql params
         liftIO $ with srcRes (\src -> runConduit $ src .| sink)
-      where
-        sql = substituteEntityPlaceholders colSubsts stmt
 
     run params = do
         conn <- projectBackend `liftM` ask

@@ -1,5 +1,5 @@
 name:               persistent-postgresql
-version:            2.14.3.1
+version:            2.14.3.2
 license:            MIT
 license-file:       LICENSE
 author:             Felipe Lessa, Michael Snoyman <michael@snoyman.com>
@@ -28,7 +28,7 @@ library
     , file-embed                  >=0.0.16
     , monad-logger                >=0.3.25
     , mtl
-    , persistent                  >=2.18.1.1 && <3
+    , persistent                  >=2.18.1.2 && <3
     , postgresql-libpq            >=0.9.4.2  && <0.12
     , postgresql-simple           >=0.6.1    && <0.8
     , postgresql-simple-interval  >=1        && <1.1
@@ -69,13 +69,15 @@ test-suite test
     PgInit
     PgIntervalTest
     ResultErrorSpec
+    SqlQQSpec
     UpsertWhere
 
   ghc-options:      -Wall
   build-depends:
       aeson
-    , base                        >=4.9 && <5
+    , base                        >=4.9      && <5
     , bytestring
+    , conduit
     , containers
     , fast-logger
     , hspec                       >=2.4
@@ -87,7 +89,7 @@ test-suite test
     , path-pieces
     , persistent
     , persistent-postgresql
-    , persistent-qq
+    , persistent-qq               >=2.12.0.8
     , persistent-test
     , postgresql-simple
     , postgresql-simple-interval

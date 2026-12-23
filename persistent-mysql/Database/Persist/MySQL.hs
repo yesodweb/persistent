@@ -40,6 +40,7 @@ import qualified Blaze.ByteString.Builder.ByteString as BBS
 import qualified Blaze.ByteString.Builder.Char8 as BBB
 
 import Control.Arrow
+import Control.Exception (onException)
 import Control.Monad
 import Control.Monad.IO.Class (MonadIO (..))
 import Control.Monad.IO.Unlift (MonadUnliftIO)
@@ -48,14 +49,16 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT, runExceptT)
 import Control.Monad.Trans.Reader (ReaderT, runReaderT)
 import Control.Monad.Trans.Writer (runWriterT)
-import Data.IORef (newIORef)
+import Data.IORef (IORef, newIORef, readIORef, writeIORef)
 import Data.Proxy (Proxy (..))
 
 import Data.Acquire (Acquire, mkAcquire, with)
 import Data.Aeson
 import Data.Aeson.Types (modifyFailure)
 import Data.ByteString (ByteString)
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as BSL
+import Data.Char (isAlpha)
 import Data.Conduit
 import qualified Data.Conduit.List as CL
 import Data.Digest.Pure.SHA (sha256, showDigest)
@@ -78,6 +81,13 @@ import GHC.Stack
 import System.Environment (getEnvironment)
 
 import Database.Persist.Sql
+import Database.Persist.Sql.Raw.Internal
+    ( Fragment (..)
+    , SqlDialect (MySQL)
+    , fragments
+    , needsSqlMode
+    , setSqlDialect
+    )
 import Database.Persist.Sql.Types.Internal (makeIsolationLevelStatement)
 import qualified Database.Persist.Sql.Util as Util
 import Database.Persist.SqlBackend
@@ -129,7 +139,8 @@ withMySQLConn
 withMySQLConn = withSqlConn . open'
 
 -- | Open a connection to MySQL server, initialize the 'SqlBackend' and return
--- their tuple
+-- their tuple. Set @sql_mode@ through the connection options or 'rawExecute'
+-- so the backend can track the quoting rules used by the session.
 --
 -- @since 2.12.1.0
 openMySQLConn
@@ -138,13 +149,15 @@ openMySQLConn ci logFunc = do
     conn <- MySQL.connect ci
     MySQLBase.autocommit conn False -- disable autocommit!
     smap <- newIORef mempty
+    (mode, _) <- mysqlDialect conn `onException` MySQL.close conn
+    dialect <- newIORef (Just mode)
     let
         backend =
             setConnPutManySql putManySql $
                 setConnRepsertManySql repsertManySql $
                     mkSqlBackend
                         MkSqlBackendArgs
-                            { connPrepare = prepare' conn
+                            { connPrepare = prepare' conn dialect
                             , connStmtMap = smap
                             , connInsertSql = insertSql'
                             , connClose = MySQL.close conn
@@ -164,25 +177,140 @@ openMySQLConn ci logFunc = do
                             , connLimitOffset = decorateSQLWithLimitOffset "LIMIT 18446744073709551615"
                             , connLogFunc = logFunc
                             }
-    pure (conn, backend)
+    pure (conn, setSqlDialect (currentDialect conn dialect False) backend)
 
 -- | Internal function that opens a connection to the MySQL server.
 open' :: MySQL.ConnectInfo -> LogFunc -> IO SqlBackend
 open' ci logFunc = snd <$> openMySQLConn ci logFunc
 
+-- A mode lookup after SET or EXECUTE would clear SHOW WARNINGS. Delay
+-- it past any diagnostic statements, but run it before the next ordinary
+-- statement so we never overwrite that statement's row counts.
+currentDialect
+    :: MySQL.Connection -> IORef (Maybe SqlDialect) -> Bool -> IO SqlDialect
+currentDialect conn cache preserveDiagnostics = do
+    cached <- readIORef cache
+    case cached of
+        Just mode -> pure mode
+        -- Only used when the SQL has no mode-dependent quotes. Encode
+        -- any text as hex, which works in either mode.
+        Nothing | preserveDiagnostics -> pure (MySQL True False)
+        Nothing -> do
+            (mode, previousRows) <- mysqlDialect conn
+            -- SELECT reports -1. Restore zero if the count from SET
+            -- or EXECUTE is still visible to the next statement.
+            when (previousRows == 0) $ void $ MySQL.execute_ conn "DO 0"
+            writeIORef cache (Just mode)
+            pure mode
+
+mysqlDialect :: MySQL.Connection -> IO (SqlDialect, Int64)
+mysqlDialect conn = do
+    [(modes, previousRows)] <-
+        MySQL.query_ conn "SELECT @@SESSION.sql_mode, ROW_COUNT()"
+    let
+        enabled mode = elem mode (T.splitOn "," modes)
+    pure
+        (MySQL (enabled "NO_BACKSLASH_ESCAPES") (enabled "ANSI_QUOTES"), previousRows)
+
 -- | Prepare a query.  We don't support prepared statements, but
 -- we'll do some client-side preprocessing here.
-prepare' :: MySQL.Connection -> Text -> IO Statement
-prepare' conn sql = do
+prepare' :: MySQL.Connection -> IORef (Maybe SqlDialect) -> Text -> IO Statement
+prepare' conn dialect sql = do
     let
-        query = MySQL.Query (T.encodeUtf8 sql)
+        standard = MySQL False False
+        ordinary = prepareQuery standard sql
+        needsQuotes = needsSqlMode standard [sql]
+        hasVersionGuard = "/*!" `T.isInfixOf` sql
+        getQuery vals = do
+            mode <- currentDialect conn dialect (not needsQuotes && readsDiagnostics)
+            let
+                (query, fill) = if needsQuotes then prepareQuery mode sql else ordinary
+                useHex bytes = case mode of
+                    MySQL True _ -> True
+                    _ -> hasVersionGuard && "*/" `BS.isInfixOf` bytes
+                render value = case MySQL.render (P value) of
+                    MySQL.Escape bytes | useHex bytes -> hexParam value bytes
+                    action -> action
+            pure (query, fill (map render vals))
+        lower = T.toLower sql
+        parts = fragments standard lower
+        plain = [s | Plain s <- parts]
+        keywords = filter (T.any isAlpha) plain
+        readsDiagnostics = case keywords of
+            "show" : arg : _ -> arg `elem` ["warnings", "errors", "count"]
+            "get" : _ -> True
+            _ ->
+                any (`elem` ["row_count", "found_rows"]) keywords
+                    || (any (T.isInfixOf "@@") plain && any isCounter parts)
+        -- MySQL also accepts quoted names such as @@session.`warning_count`.
+        -- A mention of the variable in a comment does not read diagnostics.
+        isCounter (Plain s) = counterName s
+        isCounter (Verbatim s) = counterName $ T.dropAround (`elem` ("'\"`" :: String)) s
+        counterName s = s `elem` ["warning_count", "error_count"]
+        -- SET can use an expression or DEFAULT, or run via EXECUTE. A
+        -- reference to sql_mode in a regular write must not trigger a read.
+        mayChangeMode
+            | T.isInfixOf "sql_mode" lower || T.isInfixOf "execute" lower =
+                case keywords of
+                    "set" : _ -> T.isInfixOf "sql_mode" lower
+                    "execute" : _ -> True
+                    _ -> False
+            | otherwise = False
     return
         Statement
             { stmtFinalize = return ()
             , stmtReset = return ()
-            , stmtExecute = execute' conn query
-            , stmtQuery = withStmt' conn query
+            , stmtExecute = \vals -> do
+                (query, params) <- getQuery vals
+                affected <- MySQL.execute conn query params
+                -- SET affects no rows. An EXECUTE that changed rows must
+                -- have run a different statement, so leave its count alone.
+                when (affected == 0 && mayChangeMode) $ writeIORef dialect Nothing
+                pure affected
+            , stmtQuery = \vals -> do
+                (query, params) <- liftIO (getQuery vals)
+                withStmt' conn query params
             }
+
+-- mysql_real_escape_string is unavailable with NO_BACKSLASH_ESCAPES.
+-- A skipped version guard also ends at the first */ even inside a string.
+-- Let mysql-simple hex-encode the bytes in both cases. A character set
+-- introducer keeps text (including JSON) distinct from binary data.
+hexParam :: PersistValue -> ByteString -> MySQL.Action
+hexParam value bytes =
+    case value of
+        PersistByteString{} -> binary
+        _ -> MySQL.Many [MySQL.Plain (BBB.fromString "_utf8mb4 "), binary]
+  where
+    binary = MySQL.render (MySQL.Binary bytes)
+
+-- mysql-simple only recognizes single quotes. A question mark in a comment
+-- or quoted identifier would consume a value, and an apostrophe could hide
+-- the next placeholder. Restore those two characters as fixed pieces of SQL
+-- during formatting. Only placeholders in plain SQL consume caller values.
+prepareQuery
+    :: SqlDialect -> Text -> (MySQL.Query, [MySQL.Action] -> [MySQL.Action])
+prepareQuery dialect sql
+    | not (T.any (== '?') sql) || not (any needsProtection parts) =
+        (query sql, id)
+    | otherwise =
+        (query (T.concat (map template parts)), fill (concatMap slots parts))
+  where
+    query = MySQL.Query . T.encodeUtf8
+    parts = fragments dialect sql
+    needsProtection (Plain _) = False
+    needsProtection (Verbatim s) = T.any special s
+    special c = c == '?' || c == '\''
+
+    template (Plain s) = s
+    template (Verbatim s) = T.replace "'" "?" s
+    slots (Plain s) = replicate (T.count "?" s) Nothing
+    slots (Verbatim s) = map Just $ T.unpack (T.filter special s)
+
+    fill (Just c : rest) vals = MySQL.Plain (BBB.fromChar c) : fill rest vals
+    fill (Nothing : rest) (v : vs) = v : fill rest vs
+    -- Let mysql-simple report too few or too many arguments as usual.
+    fill _ vals = vals
 
 -- | SQL code to be executed when inserting an entity.
 insertSql' :: EntityDef -> [PersistValue] -> InsertSqlResult
@@ -205,17 +333,13 @@ insertSql' ent vals =
             , ")"
             ]
 
--- | Execute an statement that doesn't return any results.
-execute' :: MySQL.Connection -> MySQL.Query -> [PersistValue] -> IO Int64
-execute' conn query vals = MySQL.execute conn query (map P vals)
-
 -- | Execute an statement that does return results.  The results
 -- are fetched all at once and stored into memory.
 withStmt'
     :: (MonadIO m)
     => MySQL.Connection
     -> MySQL.Query
-    -> [PersistValue]
+    -> [MySQL.Action]
     -> Acquire (ConduitM () [PersistValue] m ())
 withStmt' conn query vals = do
     result <- mkAcquire createResult MySQLBase.freeResult
@@ -223,7 +347,7 @@ withStmt' conn query vals = do
   where
     createResult = do
         -- Execute the query
-        formatted <- MySQL.formatQuery conn query (map P vals)
+        formatted <- MySQL.formatQuery conn query vals
         MySQLBase.query conn formatted
         MySQLBase.storeResult conn
 

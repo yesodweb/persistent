@@ -4,23 +4,57 @@
 -- @since 2.18.1.1
 module Database.Persist.Sql.Raw.Internal
     ( substituteEntityPlaceholders
+    , substituteEntityPlaceholdersWith
     , escapePostgresqlPlaceholders
+    , escapePostgresqlPlaceholdersWith
+    , renderFragments
+    , escapeQuestionMarks
+    , Fragment (..)
+    , SqlDialect (..)
+    , getSqlDialect
+    , setSqlDialect
+    , needsSqlMode
+    , fragments
     ) where
 
 import Control.Applicative ((<|>))
-import Control.Monad (void)
+import Control.Monad (guard, void, when)
+import Control.Monad.IO.Class (MonadIO, liftIO)
+import Control.Monad.Reader (MonadReader)
 import qualified Data.Attoparsec.Text as A
-import Data.Char (isAlphaNum)
+import Data.Char (isAlphaNum, isControl, isDigit, isSpace)
 import Data.Text (Text)
 import qualified Data.Text as T
+import qualified Data.Vault.Strict as Vault
+import Database.Persist.Class.PersistStore (BackendCompatible)
+import Database.Persist.SqlBackend
+    ( SqlBackend
+    , getConnVault
+    , getRDBMS
+    , modifyConnVault
+    )
+import System.IO.Unsafe (unsafePerformIO)
 
 -- | Expand only as many unquoted @??@s as the result type requires. Any
 -- remaining @??@s may be escaped operators for the database driver.
 substituteEntityPlaceholders :: [Text] -> Text -> Text
-substituteEntityPlaceholders [] sql = sql
-substituteEntityPlaceholders columns sql = T.concat $ go columns (fragments sql)
+substituteEntityPlaceholders = substituteEntityPlaceholdersWith (PostgreSQL True)
+
+-- | Expand entity selections using the connection's quoting and comment rules.
+--
+-- @since 2.18.1.2
+substituteEntityPlaceholdersWith :: SqlDialect -> [Text] -> Text -> Text
+substituteEntityPlaceholdersWith _ [] sql = sql
+substituteEntityPlaceholdersWith dialect columns sql = renderFragments id columns (fragments dialect sql)
+
+-- | Expand entity placeholders and escape the remaining plain SQL. Quoted
+-- text, generated parameters and the column lists pass through unchanged.
+--
+-- @since 2.18.1.2
+renderFragments :: (Text -> Text) -> [Text] -> [Fragment] -> Text
+renderFragments escape columns = T.concat . go columns
   where
-    go [] rest = map contents rest
+    go [] rest = map renderPart rest
     go remaining [] =
         error $
             "rawSql: missing '??' entity placeholders ("
@@ -29,67 +63,196 @@ substituteEntityPlaceholders columns sql = T.concat $ go columns (fragments sql)
     go (c : cs) (Plain s : rest)
         | (before, after) <- T.breakOn "??" s
         , not (T.null after) =
-            before : c : go cs (Plain (T.drop 2 after) : rest)
-    go cs (part : rest) = contents part : go cs rest
+            escape before : c : go cs (Plain (T.drop 2 after) : rest)
+    go cs (part : rest) = renderPart part : go cs rest
+    renderPart (Plain s) = escape s
+    renderPart (Verbatim s) = s
 
 -- | @postgresql-simple@ recognizes placeholders even in quoted text.
 -- Escape those question marks before the driver formats the parameters.
 escapePostgresqlPlaceholders :: Text -> Text
-escapePostgresqlPlaceholders sql
+escapePostgresqlPlaceholders = escapePostgresqlPlaceholdersWith (PostgreSQL True)
+
+-- | Escape literal question marks using the current PostgreSQL string mode.
+--
+-- @since 2.18.1.2
+escapePostgresqlPlaceholdersWith :: SqlDialect -> Text -> Text
+escapePostgresqlPlaceholdersWith dialect sql
     | not (T.any (== '?') sql) = sql
-    | otherwise = T.concat $ map escape (fragments sql)
+    | otherwise = T.concat $ map escape (fragments dialect sql)
   where
-    -- Leave existing driver escapes intact. Only a lone question mark
-    -- needs to be doubled, including at the end of an odd-length run.
-    escape (Quoted s)
-        | T.any (== '?') s =
-            T.intercalate "??" $ map (T.replace "?" "??") $ T.splitOn "??" s
-    escape part = contents part
+    escape (Verbatim s) = escapeQuestionMarks s
+    escape (Plain s) = s
 
-data Fragment = Plain Text | Quoted Text
+-- | Leave existing driver escapes intact. Only a lone question mark
+-- needs to be doubled, including at the end of an odd-length run.
+--
+-- @since 2.18.1.2
+escapeQuestionMarks :: Text -> Text
+escapeQuestionMarks s
+    | T.any (== '?') s =
+        T.intercalate "??" $ map (T.replace "?" "??") $ T.splitOn "??" s
+    | otherwise = s
 
-contents :: Fragment -> Text
-contents (Plain s) = s
-contents (Quoted s) = s
+-- | SQL in which placeholders may be expanded, or text to be left alone.
+--
+-- @since 2.18.1.2
+data Fragment = Plain Text | Verbatim Text
 
--- Keep both passes on the same quote boundaries. In particular, a quote in
--- a comment or an identifier must not hide the next real placeholder.
-fragments :: Text -> [Fragment]
-fragments sql =
+-- | Quoting and comment conventions for recognizing SQL placeholders.
+--
+-- @since 2.18.1.2
+data SqlDialect
+    = PostgreSQL {standardConformingStrings :: Bool}
+    | SQLite
+    | MySQL {noBackslashEscapes :: Bool, ansiQuotes :: Bool}
+    | Other
+    deriving (Eq)
+
+-- Connections can change their quoting rules after a statement is cached.
+-- Keep a way to read the current settings alongside the connection.
+dialectKey :: Vault.Key (IO SqlDialect)
+dialectKey = unsafePerformIO Vault.newKey
+{-# NOINLINE dialectKey #-}
+
+-- | Register a backend action to read the current session's quoting rules.
+--
+-- @since 2.18.1.2
+setSqlDialect :: IO SqlDialect -> SqlBackend -> SqlBackend
+setSqlDialect = modifyConnVault . Vault.insert dialectKey
+
+-- | Choose the dialect for the supplied SQL text fragments. The default
+-- rules suffice unless backslash handling could affect a question mark.
+--
+-- @since 2.18.1.2
+getSqlDialect
+    :: (MonadIO m, MonadReader backend m, BackendCompatible SqlBackend backend)
+    => [Text] -> m SqlDialect
+getSqlDialect sql = do
+    backend <- getRDBMS
+    readDialect <- Vault.lookup dialectKey <$> getConnVault
+    let
+        standard = case backend of
+            "postgresql" -> PostgreSQL True
+            "sqlite" -> SQLite
+            "mysql" -> MySQL False False
+            _ -> Other
+    case readDialect of
+        Just action | needsSqlMode standard sql -> liftIO action
+        _ -> pure standard
+
+-- | Check whether the session's backslash rules can affect placeholders.
+-- On MySQL even a mode lookup can clear SHOW WARNINGS, so exclude comments
+-- and backtick identifiers before consulting the connection.
+--
+-- @since 2.18.1.2
+needsSqlMode :: SqlDialect -> [Text] -> Bool
+needsSqlMode dialect sql =
+    any hasEscape sql && any (T.any (== '?')) sql && case dialect of
+        MySQL{} -> any escapedString (fragments dialect (T.concat sql))
+        _ -> True
+  where
+    hasEscape s = T.isInfixOf "\\'" s || T.isInfixOf "\\\"" s
+    escapedString (Verbatim s)
+        | "'" `T.isPrefixOf` s = "\\'" `T.isInfixOf` s
+        | "\"" `T.isPrefixOf` s = "\\\"" `T.isInfixOf` s
+    escapedString _ = False
+
+-- | A quote in a comment or an identifier must not hide a placeholder.
+-- Square brackets quote identifiers in SQLite, but may contain SQL
+-- expressions in PostgreSQL array subscripts.
+--
+-- @since 2.18.1.2
+fragments :: SqlDialect -> Text -> [Fragment]
+fragments dialect sql =
     case A.parseOnly (A.many' fragment <* A.endOfInput) sql of
         Right parts -> parts
         Left _ -> [Plain sql]
   where
+    postgres = case dialect of
+        PostgreSQL{} -> True
+        Other -> True
+        _ -> False
+    mysql = case dialect of
+        MySQL{} -> True
+        _ -> False
+    backtickNames = case dialect of
+        PostgreSQL{} -> False
+        _ -> True
+    usesBackslashes quote = case dialect of
+        PostgreSQL standard -> quote == '\'' && not standard
+        MySQL noEscapes ansi -> not noEscapes && (quote == '\'' || not ansi)
+        _ -> False
+
     fragment =
-        Quoted . fst <$> A.match quoted
+        Verbatim . fst <$> A.match quoted
+            <|> Plain . fst <$> A.match questionMarks
             <|> Plain <$> A.takeWhile1 isIdentifier
             <|> Plain <$> A.takeWhile1 isPunctuation
             <|> Plain . T.singleton <$> A.anyChar
     -- Keep identifiers together so the last letter of a word cannot
     -- introduce an E'...' string, or a '$' inside it start a dollar quote.
-    isIdentifier c = isAlphaNum c || c == '_' || c == '$'
-    isPunctuation c = not (isIdentifier c || c `elem` ("'\"`-/" :: String))
+    -- PostgreSQL accepts any non-ASCII byte in an identifier or dollar tag.
+    isIdentifier c = isAlphaNum c || c == '_' || c == '$' || (postgres && c >= '\x80')
+    isPunctuation c =
+        not
+            ( isIdentifier c
+                || c `elem` ("?'\"`-/" :: String)
+                || (dialect == SQLite && c == '[')
+                || (mysql && c == '#')
+            )
+
+    -- A SQLite parameter can include a decimal index. Keep the index with
+    -- the question mark so a quasiquote can quote the whole token.
+    questionMarks = do
+        _ <- A.takeWhile1 (== '?')
+        when (dialect == SQLite) (A.skipWhile isDigit)
 
     quoted =
-        A.string "--" *> A.skipWhile (not . A.isEndOfLine)
+        A.string "--" *> dashComment
+            <|> guard mysql *> A.char '#' *> lineComment
+            -- The body of a MySQL executable comment is SQL. Leave the
+            -- version check to the server, just as for a direct query.
+            <|> guard mysql *> A.string "/*!" *> A.skipWhile isDigit
             <|> A.string "/*" *> blockComment
-            <|> A.char '$' *> dollarQuote
-            <|> A.asciiCI "E'" *> stringLiteral True
-            <|> A.char '\'' *> stringLiteral False
-            <|> A.char '"' *> untilChar '"'
-            <|> A.char '`' *> untilChar '`'
+            <|> guard postgres *> A.char '$' *> dollarQuote
+            <|> guard postgres *> A.asciiCI "E'" *> escapeString
+            <|> A.char '\'' *> stringLiteral '\'' (usesBackslashes '\'')
+            <|> A.char '"' *> stringLiteral '"' (usesBackslashes '"')
+            <|> guard backtickNames *> A.char '`' *> untilChar '`'
+            <|> guard (dialect == SQLite) *> A.char '[' *> untilChar ']'
+
+    -- A bare carriage return only ends a line comment in PostgreSQL.
+    lineComment = A.skipWhile (\c -> c /= '\n' && (not postgres || c /= '\r'))
+    -- In MySQL, e.g. 1--2 is subtraction.
+    dashComment = do
+        next <- A.peekChar
+        guard (not mysql || maybe True (\c -> isSpace c || isControl c) next)
+        lineComment
+
+    -- PostgreSQL carries the E prefix across string continuations. There
+    -- must be a newline between the quotes, possibly after a line comment.
+    escapeString =
+        stringLiteral '\'' True *> A.skipMany (continuation *> stringLiteral '\'' True)
+    continuation = do
+        A.skipWhile (\c -> isSpace c && not (A.isEndOfLine c))
+        A.option () (A.string "--" *> lineComment)
+        _ <- A.satisfy A.isEndOfLine
+        A.skipSpace
+        A.skipMany (A.string "--" *> lineComment *> A.skipSpace)
+        A.char '\''
 
     untilChar c = A.skipWhile (/= c) *> (A.endOfInput <|> void (A.char c))
-    stringLiteral backslashes = do
-        A.skipWhile (\c -> c /= '\'' && not (backslashes && c == '\\'))
+    stringLiteral quote backslashes = do
+        A.skipWhile (\c -> c /= quote && not (backslashes && c == '\\'))
         A.endOfInput
-            <|> (A.string "''" *> stringLiteral backslashes)
-            <|> void (A.char '\'')
-            <|> (A.char '\\' *> (A.endOfInput <|> (A.anyChar *> stringLiteral backslashes)))
+            <|> (A.char quote *> A.char quote *> stringLiteral quote backslashes)
+            <|> void (A.char quote)
+            <|> (A.char '\\' *> (A.endOfInput <|> (A.anyChar *> stringLiteral quote backslashes)))
 
     -- PostgreSQL dollar-quoted strings use their opening tag verbatim.
     dollarQuote = do
-        tag <- A.takeWhile (\c -> isAlphaNum c || c == '_')
+        tag <- A.takeWhile (\c -> isIdentifier c && c /= '$')
         _ <- A.char '$'
         let
             end = "$" <> tag <> "$"
@@ -104,5 +267,5 @@ fragments sql =
         -- backtrack through each possible nesting of the remaining input.
         A.endOfInput
             <|> void (A.string "*/")
-            <|> (A.string "/*" *> blockComment *> blockComment)
+            <|> (guard postgres *> A.string "/*" *> blockComment *> blockComment)
             <|> (A.anyChar *> blockComment)
