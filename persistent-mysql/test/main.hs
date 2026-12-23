@@ -53,7 +53,7 @@ import qualified MpsCustomPrefixTest
 import qualified MpsNoPrefixTest
 import qualified PersistUniqueTest
 import qualified PersistentTest
-import qualified PersistentTestModels as Models
+import qualified SqlQQSpec
 import qualified TypeLitFieldDefsTest
 
 -- FIXME: Not used... should it be?
@@ -242,103 +242,7 @@ main = do
         PersistentTest.filterOrSpecs db
         ReadWriteTest.specsWith db
         RawSqlTest.specsWith db
-        describe "rawSql MySQL placeholders" $ do
-            it "does not change ROW_COUNT() while locating placeholders" $ db $ do
-                let
-                    person = Models.Person "Zacarias" 93 Nothing :: Models.Person
-                insert_ person
-                table <- getTableName person
-                age <- getFieldName Models.PersonAge
-                rawExecute ("/* sql_mode */ UPDATE " <> table <> " SET " <> age <> " = 42") []
-                ret <- rawSql "SELECT ROW_COUNT(), 'it\\'s?', ?" [PersistInt64 7]
-                ret @== [(Single (1 :: Int), Single ("it's?" :: Text), Single (7 :: Int))]
-            it "preserves ROW_COUNT() for both matching and empty prepared writes" $ db $ do
-                let
-                    person = Models.Person "Zacarias" 93 Nothing :: Models.Person
-                insert_ person
-                table <- getTableName person
-                rawExecute
-                    ( "PREPARE delete_person FROM 'DELETE FROM "
-                        <> table
-                        <> " WHERE id = LAST_INSERT_ID()'"
-                    )
-                    []
-                rawExecute "EXECUTE delete_person" []
-                firstRows <- rawSql "SELECT ROW_COUNT()" []
-                firstRows @== [Single (1 :: Int)]
-                rawExecute "EXECUTE delete_person" []
-                secondRows <- rawSql "SELECT ROW_COUNT()" []
-                secondRows @== [Single (0 :: Int)]
-                rawExecute "DEALLOCATE PREPARE delete_person" []
-            it "selects an entity after backslash-escaped quotes" $ db $ do
-                person <- insertEntity $ Models.Person "Zacarias" 93 Nothing
-                table <- getTableName (entityVal person)
-                ret <- rawSql ("SELECT 'it\\'s?', \"a\\\"b\", ?? FROM " <> table) []
-                ret @== [(Single ("it's?" :: Text), Single ("a\"b" :: Text), person)]
-            it "distinguishes subtraction, hash comments and non-nested comments" $ db $ do
-                person <- insertEntity $ Models.Person "Zacarias" 93 Nothing
-                table <- getTableName (entityVal person)
-                ret <-
-                    rawSql
-                        ("SELECT 1--2, # user's ??\n /* a /* b */ ?? FROM " <> table)
-                        []
-                ret @== [(Single (3 :: Int), person)]
-            it "respects NO_BACKSLASH_ESCAPES for entities and values" $ db $ do
-                person <- insertEntity $ Models.Person "Zacarias" 93 Nothing
-                table <- getTableName (entityVal person)
-                rawExecute "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'" []
-                ret <- rawSql ("SELECT 'a\\', ?, ?? FROM " <> table) [PersistInt64 7]
-                ret @== [(Single ("a\\" :: Text), Single (7 :: Int), person)]
-                rows <-
-                    [sqlQQ| SELECT 'a\\' AS @{Models.PersonName}, ?? FROM ^{Models.Person} |]
-                rows @== [(Single ("a\\" :: Text), person)]
-            it "binds rawExecute parameters under NO_BACKSLASH_ESCAPES" $ db $ do
-                rawExecute
-                    "PREPARE change_mode FROM 'SET SESSION sql_mode = ''NO_BACKSLASH_ESCAPES'''"
-                    []
-                rawExecute "EXECUTE change_mode" []
-                rawExecute "SET @label = 'a\\', @n = ?" [PersistInt64 7]
-                result <- rawSql "SELECT @label, @n" []
-                result @== [(Single ("a\\" :: Text), Single (7 :: Int))]
-                rawExecute "DEALLOCATE PREPARE change_mode" []
-            it "treats double quotes as identifiers under ANSI_QUOTES" $ db $ do
-                person <- insertEntity $ Models.Person "Zacarias" 93 Nothing
-                table <- getTableName (entityVal person)
-                rawExecute "/* session */ SET @@session.sql_mode = 'ANSI_QUOTES'" []
-                ret <- rawSql ("SELECT 1 AS \"a\\\", ?, ?? FROM " <> table) [PersistInt64 7]
-                ret @== [(Single (1 :: Int), Single (7 :: Int), person)]
-            it "rechecks the mode for a cached statement" $ db $ do
-                -- The first -- starts a comment only when the backslash is literal.
-                let
-                    sql = "SELECT 'a\\' -- ', ? -- end\n, ?"
-                firstRows <- rawSql sql [PersistInt64 3, PersistInt64 7]
-                firstRows
-                    @== [(Single ("a' -- " :: Text), Single (3 :: Int), Single (7 :: Int))]
-                rawExecute "SET SESSION sql_mode = 'NO_BACKSLASH_ESCAPES'" []
-                secondRows <- rawSql sql [PersistInt64 7]
-                secondRows @== [(Single ("a\\" :: Text), Single (7 :: Int))]
-        it "sqlQQ keeps handwritten question marks separate from bound values" $ db $ do
-            let
-                value = "bound" :: Text
-            ret <- [sqlQQ| SELECT ?, #{value}, 'who??' |]
-            ret @== [(Single ("?" :: Text), Single value, Single ("who??" :: Text))]
-        it "sqlQQ preserves question marks in MySQL comments and quoted names" $ db $ do
-            let
-                firstValue = "what's this?" :: Text
-                secondValue = "another?" :: Text
-            ret <-
-                [sqlQQ|
-                    SELECT `who?`, #{firstValue} AS "what?" -- ?
-                    FROM (SELECT /* don't bind ? */ #{secondValue} AS `who?`) AS t
-                |]
-            ret @== [(Single secondValue, Single firstValue)]
-        it "executeQQ ignores question marks in MySQL comments" $ db $ do
-            let
-                value = 1 :: Int
-            [executeQQ| DO /* ? */ #{value} # ? |]
-        it "rawSql still binds positional parameters around MySQL comments" $ db $ do
-            ret <- rawSql "SELECT ?--1, /* ? */ ? # ?" [PersistInt64 1, PersistInt64 3]
-            ret @== [(Single (2 :: Int), Single (3 :: Int))]
+        SqlQQSpec.spec
         UpsertTest.specsWith
             db
             UpsertTest.Don'tUpdateNull

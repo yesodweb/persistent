@@ -3,11 +3,14 @@
 ## 2.13.1.8 (unreleased)
 
 * [#1656](https://github.com/yesodweb/persistent/pull/1656)
-    * Preserve question marks in SQL comments and quoted names without
+    * Preserve question marks in ordinary comments and quoted names without
       consuming a parameter. An apostrophe in a comment no longer hides
-      the next parameter.
+      the next parameter. MySQL executable comments (`/*! ... */`) still
+      accept parameters and entity selections.
     * Respect `NO_BACKSLASH_ESCAPES` and `ANSI_QUOTES` when locating
-      entity and value placeholders, including in cached statements.
+      entity and value placeholders, including in cached statements. Keep
+      warnings and row counts available after `SET` and `EXECUTE`.
+    * Support binding text and binary values under `NO_BACKSLASH_ESCAPES`.
 
 ## 2.13.1.7
 

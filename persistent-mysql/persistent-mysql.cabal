@@ -66,6 +66,7 @@ test-suite test
     InsertDuplicateUpdate
     JSONTest
     MyInit
+    SqlQQSpec
 
   ghc-options:      -Wall
   build-depends:
