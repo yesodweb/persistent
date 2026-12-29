@@ -150,14 +150,13 @@ spec = describe "Sql.Raw" $ do
             prefix =
                 "SELECT "
                     <> cols
-                    <> " FROM \"items\""
-                    <> " WHERE \"status\" <> 'it''s archived'"
+                    <> " FROM \"items\" WHERE \"status\" <> 'it''s archived'"
                     <> " -- filter: don't match deleted\n"
                     <> " AND \"id\" IN "
             sql =
                 prefix
                     <> "(?, ?, ?)"
-                    <> " /*action='getItem',route='/v1/items',traceparent='00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'*/"
+                    <> " /*action='getItem',route='/v1/items',traceparent='00-4bf92f3577b34da6'*/"
             dialects = [PostgreSQL True, SQLite, MySQL False False]
 
         it "passes through ordinary parameterized SQL without tokenizing each column" $
@@ -182,10 +181,8 @@ spec = describe "Sql.Raw" $ do
                  in
                     checkAllocation 192 render prefix (prefix <> "(?,?)")
 
--- Force the input and warm the renderer before reading the thread's
--- allocation counter. CI disables optimization. In those builds the
--- Text fold allocates per character, and splitting out individual
--- markers with Text.break costs about another 104 bytes per character.
+-- CI disables optimization. Allow for the Text fold and, when escaping
+-- quoted marks, the additional cost of Text.break in these builds.
 checkAllocation
     :: Int64 -> (T.Text -> T.Text) -> T.Text -> T.Text -> Expectation
 checkAllocation bytesPerChar render sql expected = do

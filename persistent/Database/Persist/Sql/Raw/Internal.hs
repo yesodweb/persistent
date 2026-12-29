@@ -44,7 +44,7 @@ substituteEntityPlaceholders = substituteEntityPlaceholdersWith (PostgreSQL True
 
 -- | Expand entity selections using the connection's quoting and comment rules.
 --
--- @since 2.18.1.2
+-- @since 2.18.1.3
 substituteEntityPlaceholdersWith :: SqlDialect -> [Text] -> Text -> Text
 substituteEntityPlaceholdersWith _ [] sql = sql
 substituteEntityPlaceholdersWith dialect columns sql =
@@ -53,7 +53,7 @@ substituteEntityPlaceholdersWith dialect columns sql =
 -- | Expand entity placeholders and escape the remaining plain SQL. Quoted
 -- text, generated parameters and the column lists pass through unchanged.
 --
--- @since 2.18.1.2
+-- @since 2.18.1.3
 renderFragments :: (Text -> Text) -> [Text] -> [Fragment] -> Text
 renderFragments escape columns = T.concat . go columns
   where
@@ -78,7 +78,7 @@ escapePostgresqlPlaceholders = escapePostgresqlPlaceholdersWith (PostgreSQL True
 
 -- | Escape literal question marks using the current PostgreSQL string mode.
 --
--- @since 2.18.1.2
+-- @since 2.18.1.3
 escapePostgresqlPlaceholdersWith :: SqlDialect -> Text -> Text
 escapePostgresqlPlaceholdersWith dialect sql
     | not (T.any (== '?') sql) = sql
@@ -91,7 +91,7 @@ escapePostgresqlPlaceholdersWith dialect sql
 -- | Leave existing driver escapes intact. Only a lone question mark
 -- needs to be doubled, including at the end of an odd-length run.
 --
--- @since 2.18.1.2
+-- @since 2.18.1.3
 escapeQuestionMarks :: Text -> Text
 escapeQuestionMarks s
     | T.any (== '?') s =
@@ -100,12 +100,12 @@ escapeQuestionMarks s
 
 -- | SQL in which placeholders may be expanded, or text to be left alone.
 --
--- @since 2.18.1.2
+-- @since 2.18.1.3
 data Fragment = Plain Text | Verbatim Text
 
 -- | Quoting and comment conventions for recognizing SQL placeholders.
 --
--- @since 2.18.1.2
+-- @since 2.18.1.3
 data SqlDialect
     = PostgreSQL {standardConformingStrings :: Bool}
     | SQLite
@@ -121,14 +121,14 @@ dialectKey = unsafePerformIO Vault.newKey
 
 -- | Register a backend action to read the current session's quoting rules.
 --
--- @since 2.18.1.2
+-- @since 2.18.1.3
 setSqlDialect :: IO SqlDialect -> SqlBackend -> SqlBackend
 setSqlDialect = modifyConnVault . Vault.insert dialectKey
 
 -- | Choose the dialect for the supplied SQL text fragments. The default
 -- rules suffice unless backslash handling could affect a question mark.
 --
--- @since 2.18.1.2
+-- @since 2.18.1.3
 getSqlDialect
     :: (MonadIO m, MonadReader backend m, BackendCompatible SqlBackend backend)
     => [Text] -> m SqlDialect
@@ -149,7 +149,7 @@ getSqlDialect sql = do
 -- On MySQL even a mode lookup can clear SHOW WARNINGS, so exclude comments
 -- and backtick identifiers before consulting the connection.
 --
--- @since 2.18.1.2
+-- @since 2.18.1.3
 needsSqlMode :: SqlDialect -> [Text] -> Bool
 needsSqlMode dialect sql =
     any hasEscape sql && any (T.any (== '?')) sql && case dialect of
@@ -168,7 +168,7 @@ needsSqlMode dialect sql =
 -- Only question marks are classified here. Use 'fragments' for callers
 -- that need to distinguish quoted names, keywords or comments.
 --
--- @since 2.18.1.2
+-- @since 2.18.1.3
 placeholderFragments :: SqlDialect -> Text -> [Fragment]
 placeholderFragments dialect sql
     | plainQuestionMarks dialect sql = [Plain sql]
@@ -187,7 +187,7 @@ plainQuestionMarks dialect sql = case T.foldl' check Outside sql of
 -- characters can pass through unchanged regardless of quoting. When a
 -- decision needs more context, let the full parser handle the statement.
 --
--- @since 2.18.1.2
+-- @since 2.18.1.3
 questionMarkFragments :: SqlDialect -> Text -> [Fragment]
 questionMarkFragments dialect sql = go Outside [] sql
   where
@@ -304,7 +304,7 @@ startsMySQLComment c = isSpace c || isControl c
 -- Square brackets quote identifiers in SQLite, but may contain SQL
 -- expressions in PostgreSQL array subscripts.
 --
--- @since 2.18.1.2
+-- @since 2.18.1.3
 fragments :: SqlDialect -> Text -> [Fragment]
 fragments dialect sql =
     case A.parseOnly (A.many' fragment <* A.endOfInput) sql of

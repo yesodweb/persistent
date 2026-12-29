@@ -202,6 +202,12 @@ main = do
         ReadWriteTest.specsWith runConnAssert
         PersistentTest.filterOrSpecs runConnAssert
         RawSqlTest.specsWith runConnAssert
+        it "binds fresh values when a PostgreSQL statement is reused" $ runConnAssert $ do
+            let
+                sql = T.pack "SELECT '?', ?::bigint"
+            forM_ [7, 8, 9] $ \n -> do
+                result <- rawSql sql [PersistInt64 n]
+                result @== [(Single (T.pack "?"), Single n)]
         SqlQQSpec.spec
         UpsertTest.specsWith
             runConnAssert

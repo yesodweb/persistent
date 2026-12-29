@@ -1,17 +1,20 @@
 # Changelog for persistent-postgresql
 
-# 2.14.3.2 (unreleased)
+# 2.14.3.3 (unreleased)
 
 * [#1656](https://github.com/yesodweb/persistent/pull/1656)
-  * Reuse the original SQL for ordinary parameterized queries. Cache a
-    UTF-8 copy only when the statement runs again. This reduces allocation
-    and memory retained for queries with per-request trace comments.
-    Fixes [#1658](https://github.com/yesodweb/persistent/issues/1658).
   * Keep entity and value placeholders after a continued `E'...'` string
     working across newlines and line comments. Follow the connection's
     `standard_conforming_strings` setting for ordinary string literals.
   * Recognize PostgreSQL backtick operators and non-ASCII dollar quote
     tags when locating placeholders.
+
+# 2.14.3.2 (unreleased)
+
+* [#1659](https://github.com/yesodweb/persistent/pull/1659)
+  * Use the [placeholder allocation fix](https://github.com/yesodweb/persistent/issues/1658)
+    in `persistent-2.18.1.2`. Keep a UTF-8 copy of a statement only when
+    it runs again, reducing memory retained for queries with unique trace comments.
 
 # 2.14.3.1
 

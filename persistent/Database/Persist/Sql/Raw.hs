@@ -44,7 +44,7 @@ rawQueryRes sql = rawQueryResWith (pure sql)
 -- | Render the SQL as part of acquisition. A query can be acquired after
 -- the connection's quoting rules have changed, or acquired more than once.
 --
--- @since 2.18.1.2
+-- @since 2.18.1.3
 rawQueryResWith
     :: (MonadIO m1, MonadIO m2, BackendCompatible SqlBackend env)
     => ReaderT env IO Text
@@ -256,7 +256,7 @@ rawSql stmt = rawSqlWith render
 -- | Run a query that renders its own entity selection placeholders.
 -- The renderer receives the escaped column lists in result order.
 --
--- @since 2.18.1.2
+-- @since 2.18.1.3
 rawSqlWith
     :: (RawSql a, MonadIO m, BackendCompatible SqlBackend backend)
     => ([Text] -> ReaderT backend m Text)

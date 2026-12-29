@@ -3,7 +3,7 @@
 -- | Internal support for @persistent-qq@. Changes to this module are not
 -- reflected in the major version of the package.
 --
--- @since 2.18.1.2
+-- @since 2.18.1.3
 module Database.Persist.Sql.Raw.Internal.QQ
     ( SqlPart (..)
     , renderQueryForBackend
@@ -28,7 +28,7 @@ import Database.Persist.Types (PersistException (PersistInvalidField))
 -- | SQL and value splices in source order. Folding yields the parameters
 -- in binding order. The renderer only needs the shape of each splice.
 --
--- @since 2.18.1.2
+-- @since 2.18.1.3
 data SqlPart a
     = SqlText Text
     | SqlParam a
@@ -39,7 +39,7 @@ data SqlPart a
 -- | Choose the connection's quoting rules for the entire query before
 -- filling in the entity column lists.
 --
--- @since 2.18.1.2
+-- @since 2.18.1.3
 renderQueryForBackend
     :: (MonadIO m, MonadReader backend m, BackendCompatible SqlBackend backend)
     => [SqlPart a] -> [Text] -> m Text
@@ -56,7 +56,7 @@ renderQueryForBackend parts columns = do
 -- | Only the original @??@s can select entities. Escaping a PostgreSQL
 -- operator before expanding those placeholders would turn it into one.
 --
--- @since 2.18.1.2
+-- @since 2.18.1.3
 renderQuery :: SqlDialect -> [SqlPart a] -> [Text] -> Text
 renderQuery dialect parts columns =
     renderFragments escape columns (split [] parts)
