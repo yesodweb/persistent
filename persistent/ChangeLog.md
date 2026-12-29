@@ -1,9 +1,10 @@
 # Changelog for persistent
 
 # 2.18.1.2 (unreleased)
-* Fix the [allocation regression](https://github.com/yesodweb/persistent/issues/1658)
-  in PostgreSQL placeholder escaping and `rawSql` entity expansion.
-  Ordinary parameterized queries no longer allocate a fragment per column.
+* [#1659](https://github.com/yesodweb/persistent/pull/1659)
+    * Fix the allocation regression in [#1658](https://github.com/yesodweb/persistent/issues/1658).
+      PostgreSQL placeholder escaping and `rawSql` entity expansion no longer
+      allocate a fragment per column in ordinary parameterized queries.
 
 # 2.18.1.1
 * [#1375](https://github.com/yesodweb/persistent/pull/1375)
