@@ -3,6 +3,10 @@
 # 2.14.3.2 (unreleased)
 
 * [#1656](https://github.com/yesodweb/persistent/pull/1656)
+  * Scan placeholders when preparing a statement and reuse the original
+    SQL for ordinary parameterized queries. This reduces allocation for
+    wide queries, including those with per-request trace comments.
+    Fixes [#1658](https://github.com/yesodweb/persistent/issues/1658).
   * Keep entity and value placeholders after a continued `E'...'` string
     working across newlines and line comments. Follow the connection's
     `standard_conforming_strings` setting for ordinary string literals.

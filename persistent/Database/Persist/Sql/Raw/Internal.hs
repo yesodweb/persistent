@@ -14,6 +14,8 @@ module Database.Persist.Sql.Raw.Internal
     , getSqlDialect
     , setSqlDialect
     , needsSqlMode
+    , placeholderFragments
+    , questionMarkFragments
     , fragments
     ) where
 
@@ -45,7 +47,8 @@ substituteEntityPlaceholders = substituteEntityPlaceholdersWith (PostgreSQL True
 -- @since 2.18.1.2
 substituteEntityPlaceholdersWith :: SqlDialect -> [Text] -> Text -> Text
 substituteEntityPlaceholdersWith _ [] sql = sql
-substituteEntityPlaceholdersWith dialect columns sql = renderFragments id columns (fragments dialect sql)
+substituteEntityPlaceholdersWith dialect columns sql =
+    renderFragments id columns (placeholderFragments dialect sql)
 
 -- | Expand entity placeholders and escape the remaining plain SQL. Quoted
 -- text, generated parameters and the column lists pass through unchanged.
@@ -79,7 +82,8 @@ escapePostgresqlPlaceholders = escapePostgresqlPlaceholdersWith (PostgreSQL True
 escapePostgresqlPlaceholdersWith :: SqlDialect -> Text -> Text
 escapePostgresqlPlaceholdersWith dialect sql
     | not (T.any (== '?') sql) = sql
-    | otherwise = T.concat $ map escape (fragments dialect sql)
+    | plainQuestionMarks dialect sql = sql
+    | otherwise = T.concat $ map escape (questionMarkFragments dialect sql)
   where
     escape (Verbatim s) = escapeQuestionMarks s
     escape (Plain s) = s
@@ -158,6 +162,144 @@ needsSqlMode dialect sql =
         | "\"" `T.isPrefixOf` s = "\\\"" `T.isInfixOf` s
     escapedString _ = False
 
+-- | Most parameterized queries contain only plain question marks. Avoid
+-- building one fragment per column name, punctuation mark, etc. when we
+-- can pass the original SQL through as a single chunk.
+-- Only question marks are classified here. Use 'fragments' for callers
+-- that need to distinguish quoted names, keywords or comments.
+--
+-- @since 2.18.1.2
+placeholderFragments :: SqlDialect -> Text -> [Fragment]
+placeholderFragments dialect sql
+    | plainQuestionMarks dialect sql = [Plain sql]
+    | otherwise = questionMarkFragments dialect sql
+
+{-# INLINE plainQuestionMarks #-}
+plainQuestionMarks :: SqlDialect -> Text -> Bool
+plainQuestionMarks dialect sql = case T.foldl' check Outside sql of
+    NeedsSplit -> False
+    _ -> True
+  where
+    check state '?' | not (plain state) = NeedsSplit
+    check state c = advance dialect state c
+
+-- | Isolate runs of question marks for the quasiquoters. All other
+-- characters can pass through unchanged regardless of quoting. When a
+-- decision needs more context, let the full parser handle the statement.
+--
+-- @since 2.18.1.2
+questionMarkFragments :: SqlDialect -> Text -> [Fragment]
+questionMarkFragments dialect sql = go Outside [] sql
+  where
+    go state acc input
+        | T.null input = reverse acc
+        | T.null rest = reverse (Plain input : acc)
+        -- A plain marker ends a token, so the remaining SQL can be
+        -- parsed independently. Inside a quote we need its opening too.
+        | Unknown <- here, Outside <- state = reverse acc ++ fragments dialect input
+        | Unknown <- here = fragments dialect sql
+        | otherwise = go (advance dialect here '?') (token : Plain before : acc) after
+      where
+        (before, rest) = T.break (== '?') input
+        here = T.foldl' (advance dialect) state before
+        (marks, suffix) = T.span (== '?') rest
+        (digits, after)
+            | dialect == SQLite = T.span isDigit suffix
+            | otherwise = ("", suffix)
+        token
+            | plain here = Plain (marks <> digits)
+            | otherwise = Verbatim (marks <> digits)
+
+-- A dash or slash followed by a question mark cannot start a comment.
+-- MySQL also treats --? as subtraction.
+plain :: ScanState -> Bool
+plain Outside = True
+plain Dash = True
+plain MySQLDashes = True
+plain Slash = True
+plain _ = False
+
+-- Defer dollar quotes, backslash escapes, nested comments and executable
+-- comments to the full parser. 'Unknown' becomes 'NeedsSplit' only if
+-- another question mark follows, so a trailing comment costs no fragments.
+data ScanState
+    = Outside
+    | Dash
+    | MySQLDashes
+    | Slash
+    | SingleQuote
+    | DoubleQuote
+    | Backtick
+    | Bracket
+    | LineComment
+    | BlockComment
+    | BlockSlash
+    | Star
+    | Unknown
+    | NeedsSplit
+
+-- Inline into the Text fold so that each character stays unboxed.
+{-# INLINE advance #-}
+advance :: SqlDialect -> ScanState -> Char -> ScanState
+advance dialect = step
+  where
+    postgres = isPostgres dialect
+    mysql = isMySQL dialect
+
+    outside c = case c of
+        '\'' -> SingleQuote
+        '"' -> DoubleQuote
+        '`' | backtickNames dialect -> Backtick
+        '[' | dialect == SQLite -> Bracket
+        '$' | postgres -> Unknown
+        '#' | mysql -> LineComment
+        '-' -> Dash
+        '/' -> Slash
+        _ -> Outside
+
+    -- Doubled delimiters leave and immediately re-enter the same state.
+    step Outside c = outside c
+    step Dash '-' | mysql = MySQLDashes
+    step Dash '-' = LineComment
+    step Dash c = outside c
+    step MySQLDashes '-' = MySQLDashes
+    step MySQLDashes '\n' = Outside
+    step MySQLDashes c
+        | startsMySQLComment c = LineComment
+        | otherwise = outside c
+    step Slash '*' = BlockComment
+    step Slash c = outside c
+    step SingleQuote '\'' = Outside
+    step SingleQuote '\\' = Unknown
+    step DoubleQuote '"' = Outside
+    step DoubleQuote '\\' | mysql = Unknown
+    step Backtick '`' = Outside
+    step Bracket ']' = Outside
+    step LineComment '\n' = Outside
+    step LineComment '\r' | postgres = Outside
+    step Star '/' = Outside
+    step Star '*' = Star
+    step Star _ = BlockComment
+    step BlockComment '*' = Star
+    step BlockComment '/' | postgres = BlockSlash
+    step BlockSlash '*' = Unknown
+    step BlockSlash '/' = BlockSlash
+    step BlockSlash _ = BlockComment
+    step BlockComment '!' | mysql = Unknown
+    step state _ = state
+
+isPostgres, isMySQL, backtickNames :: SqlDialect -> Bool
+isPostgres PostgreSQL{} = True
+isPostgres Other = True
+isPostgres _ = False
+isMySQL MySQL{} = True
+isMySQL _ = False
+backtickNames PostgreSQL{} = False
+backtickNames _ = True
+
+startsMySQLComment :: Char -> Bool
+startsMySQLComment c = isSpace c || isControl c
+
 -- | A quote in a comment or an identifier must not hide a placeholder.
 -- Square brackets quote identifiers in SQLite, but may contain SQL
 -- expressions in PostgreSQL array subscripts.
@@ -169,16 +311,8 @@ fragments dialect sql =
         Right parts -> parts
         Left _ -> [Plain sql]
   where
-    postgres = case dialect of
-        PostgreSQL{} -> True
-        Other -> True
-        _ -> False
-    mysql = case dialect of
-        MySQL{} -> True
-        _ -> False
-    backtickNames = case dialect of
-        PostgreSQL{} -> False
-        _ -> True
+    postgres = isPostgres dialect
+    mysql = isMySQL dialect
     usesBackslashes quote = case dialect of
         PostgreSQL standard -> quote == '\'' && not standard
         MySQL noEscapes ansi -> not noEscapes && (quote == '\'' || not ansi)
@@ -219,7 +353,7 @@ fragments dialect sql =
             <|> guard postgres *> A.asciiCI "E'" *> escapeString
             <|> A.char '\'' *> stringLiteral '\'' (usesBackslashes '\'')
             <|> A.char '"' *> stringLiteral '"' (usesBackslashes '"')
-            <|> guard backtickNames *> A.char '`' *> untilChar '`'
+            <|> guard (backtickNames dialect) *> A.char '`' *> untilChar '`'
             <|> guard (dialect == SQLite) *> A.char '[' *> untilChar ']'
 
     -- A bare carriage return only ends a line comment in PostgreSQL.
@@ -227,7 +361,7 @@ fragments dialect sql =
     -- In MySQL, e.g. 1--2 is subtraction.
     dashComment = do
         next <- A.peekChar
-        guard (not mysql || maybe True (\c -> isSpace c || isControl c) next)
+        guard (not mysql || maybe True startsMySQLComment next)
         lineComment
 
     -- PostgreSQL carries the E prefix across string continuations. There

@@ -70,7 +70,7 @@ renderQuery dialect parts columns =
     -- Scan consecutive SQL text together. A quote or comment can span
     -- a table or column splice, but a bound value must be outside both.
     split acc []
-        | T.any (== '?') s = fragments dialect s
+        | T.any (== '?') s = questionMarkFragments dialect s
         | otherwise = [Plain s]
       where
         s = T.concat (reverse acc)
@@ -90,7 +90,7 @@ renderQuery dialect parts columns =
     -- comment it cannot bind a value. Remove just that last marker before
     -- processing any handwritten question marks adjacent to the splice.
     splice acc markers rest =
-        go $ fragments dialect (T.concat (reverse ("?" : acc)))
+        go $ questionMarkFragments dialect (T.concat (reverse ("?" : acc)))
       where
         done = Verbatim markers : split [] rest
         go [Plain "?"] = done

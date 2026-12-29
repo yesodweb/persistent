@@ -2,12 +2,16 @@ module Database.Persist.Sql.RawSpec where
 
 import Control.Exception (evaluate)
 import Control.Monad (forM_)
+import Data.Int (Int64)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.Text as T
 import Database.Persist.Sql.Raw.Internal
 import Database.Persist.Sql.Raw.Internal.QQ (SqlPart (..), renderQuery)
 import Database.Persist.Types (PersistException (PersistInvalidField))
+import System.Mem (getAllocationCounter)
 import Test.Hspec
+import Test.Hspec.QuickCheck (prop)
+import Test.QuickCheck (conjoin, elements, forAll, listOf, (===))
 
 spec :: Spec
 spec = describe "Sql.Raw" $ do
@@ -106,3 +110,96 @@ spec = describe "Sql.Raw" $ do
             let
                 prefix = "SELECT ? " <> T.replicate 32 "/* "
             escapePostgresqlPlaceholders (prefix <> "?") `shouldBe` (prefix <> "??")
+
+    describe "placeholder scanning" $ do
+        let
+            dialects =
+                [ PostgreSQL True
+                , PostgreSQL False
+                , SQLite
+                , MySQL False False
+                , MySQL True False
+                , MySQL False True
+                , MySQL True True
+                , Other
+                ]
+            pieces =
+                ["??", "?12", "E'", "''", "$tag$", "--", "/*", "*/", "/*!"]
+                    <> map T.singleton "?x€ \n\r'\\\"`[]#-/*"
+        prop "agrees with the full parser on which question marks are plain" $
+            forAll (T.concat <$> listOf (elements pieces)) $ \sql ->
+                let
+                    mark dialect scan =
+                        renderFragments (T.replace "?" "!") [] (scan dialect sql)
+                    check dialect =
+                        let
+                            expected = mark dialect fragments
+                         in
+                            conjoin
+                                [ mark dialect placeholderFragments === expected
+                                , mark dialect questionMarkFragments === expected
+                                ]
+                 in
+                    conjoin (map check dialects)
+
+    describe "allocations for wide SELECTs" $ do
+        let
+            cols =
+                T.intercalate ", " $
+                    map (\i -> "\"items\".\"col_" <> T.pack (show i) <> "\"") [1 .. 400 :: Int]
+            prefix =
+                "SELECT "
+                    <> cols
+                    <> " FROM \"items\""
+                    <> " WHERE \"status\" <> 'it''s archived'"
+                    <> " -- filter: don't match deleted\n"
+                    <> " AND \"id\" IN "
+            sql =
+                prefix
+                    <> "(?, ?, ?)"
+                    <> " /*action='getItem',route='/v1/items',traceparent='00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'*/"
+            dialects = [PostgreSQL True, SQLite, MySQL False False]
+
+        it "passes through ordinary parameterized SQL without tokenizing each column" $
+            checkAllocation 80 escapePostgresqlPlaceholders sql sql
+        it "only splits where needed to escape quoted question marks" $
+            checkAllocation
+                192
+                escapePostgresqlPlaceholders
+                (sql <> " AND name = '?'")
+                (sql <> " AND name = '??'")
+        it "expands entity selections before statement caching" $
+            forM_ dialects $ \dialect ->
+                checkAllocation
+                    80
+                    (substituteEntityPlaceholdersWith dialect ["items.id"])
+                    ("SELECT ??, " <> cols)
+                    ("SELECT items.id, " <> cols)
+        it "validates quasiquoter splices without tokenizing each column" $
+            forM_ dialects $ \dialect ->
+                let
+                    render s = renderQuery dialect [SqlText s, SqlValues (() :| [()])] []
+                 in
+                    checkAllocation 192 render prefix (prefix <> "(?,?)")
+
+-- Force the input and warm the renderer before reading the thread's
+-- allocation counter. CI disables optimization. In those builds the
+-- Text fold allocates per character, and splitting out individual
+-- markers with Text.break costs about another 104 bytes per character.
+checkAllocation
+    :: Int64 -> (T.Text -> T.Text) -> T.Text -> T.Text -> Expectation
+checkAllocation bytesPerChar render sql expected = do
+    size <- evaluate (T.length sql)
+    _ <- measure render sql
+    (out, allocated) <- measure render sql
+    out `shouldBe` expected
+    allocated `shouldSatisfy` (<= bytesPerChar * fromIntegral size)
+
+{-# NOINLINE measure #-}
+measure :: (T.Text -> T.Text) -> T.Text -> IO (T.Text, Int64)
+measure render sql = do
+    start <- getAllocationCounter
+    out <- evaluate (render sql)
+    _ <- evaluate (T.length out)
+    end <- getAllocationCounter
+    pure (out, start - end)

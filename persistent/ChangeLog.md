@@ -2,6 +2,10 @@
 
 # 2.18.1.2 (unreleased)
 * [#1656](https://github.com/yesodweb/persistent/pull/1656)
+    * Fix the allocation regression in [#1658](https://github.com/yesodweb/persistent/issues/1658).
+      PostgreSQL statement preparation, `rawSql` entity expansion and
+      SQL quasiquoters no longer allocate a fragment for every column
+      in ordinary parameterized queries.
     * Let SQL quasiquoters expand `??` entity selections before escaping
       question marks in operators. A PostgreSQL `?` operator can now
       appear before the first entity selection.

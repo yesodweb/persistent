@@ -553,15 +553,22 @@ postgresqlDialect conn = PG.withConnection conn $ \raw -> do
 
 prepare' :: PG.Connection -> Text -> IO Statement
 prepare' conn sql = do
+    -- Force the scan when building the statement. Keeping the Text lets
+    -- ordinary queries share the cache key, without retaining a second
+    -- copy of every distinct statement as an encoded ByteString.
     let
-        prepare dialect = PG.Query (T.encodeUtf8 $ escapePostgresqlPlaceholdersWith dialect sql)
-        standard = prepare (PostgreSQL True)
-        legacy = prepare (PostgreSQL False)
-        getQuery
-            | needsSqlMode (PostgreSQL True) [sql] = do
-                dialect <- postgresqlDialect conn
-                pure $ if dialect == PostgreSQL False then legacy else standard
-            | otherwise = pure standard
+        prepare dialect = evaluate $ escapePostgresqlPlaceholdersWith dialect sql
+    standard <- prepare (PostgreSQL True)
+    getSql <-
+        if needsSqlMode (PostgreSQL True) [sql]
+            then do
+                legacy <- prepare (PostgreSQL False)
+                pure $ do
+                    dialect <- postgresqlDialect conn
+                    pure $ if dialect == PostgreSQL False then legacy else standard
+            else pure (pure standard)
+    let
+        getQuery = PG.Query . T.encodeUtf8 <$> getSql
     return
         Statement
             { stmtFinalize = return ()

@@ -104,7 +104,7 @@ sqlQQSpec = do
                     WHERE i IN %{ids} ORDER BY i
                 |]
             result
-                @== [(Single n, Single name, Single (name == "Ada")) | n <- [name, other]]
+                @== map (\n -> (Single n, Single name, Single (name == "Ada"))) [name, other]
     it "keeps explicitly trusted literal handling in the driver" $ runConnAssert $ do
         let
             expression = PersistLiteral_ Unescaped "1 + 2"

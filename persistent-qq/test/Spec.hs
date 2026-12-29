@@ -88,7 +88,7 @@ spec = describe "persistent-qq" $ do
                     [sqlQQ|WITH t(i,n) AS (VALUES *{rows}) SELECT ?,n,#{label} FROM t WHERE n NOT IN %{excluded} ORDER BY i|]
             liftIO $
                 result
-                    `shouldBe` [(Single ("?" :: Text), Single n, Single label) | n <- [name, "Lin"]]
+                    `shouldBe` map (\n -> (Single ("?" :: Text), Single n, Single label)) [name, "Lin"]
 
     it "keeps escaped splice syntax as literal text" $ db $ do
         let

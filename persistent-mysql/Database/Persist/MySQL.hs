@@ -86,6 +86,7 @@ import Database.Persist.Sql.Raw.Internal
     , SqlDialect (MySQL)
     , fragments
     , needsSqlMode
+    , placeholderFragments
     , setSqlDialect
     )
 import Database.Persist.Sql.Types.Internal (makeIsolationLevelStatement)
@@ -234,7 +235,9 @@ prepare' conn dialect sql = do
             pure (query, fill (map render vals))
         lower = T.toLower sql
         parts = fragments standard lower
-        plain = [s | Plain s <- parts]
+        plain = mapMaybe plainText parts
+        plainText (Plain s) = Just s
+        plainText (Verbatim _) = Nothing
         keywords = filter (T.any isAlpha) plain
         readsDiagnostics = case keywords of
             "show" : arg : _ -> arg `elem` ["warnings", "errors", "count"]
@@ -294,18 +297,20 @@ prepareQuery dialect sql
     | not (T.any (== '?') sql) || not (any needsProtection parts) =
         (query sql, id)
     | otherwise =
-        (query (T.concat (map template parts)), fill (concatMap slots parts))
+        (query (T.replace "'" "?" sql), fill (concatMap slots parts))
   where
     query = MySQL.Query . T.encodeUtf8
-    parts = fragments dialect sql
-    needsProtection (Plain _) = False
-    needsProtection (Verbatim s) = T.any special s
-    special c = c == '?' || c == '\''
+    parts = placeholderFragments dialect sql
+    needsProtection (Plain s) = T.any (== '\'') s
+    needsProtection (Verbatim s) = T.any (\c -> c == '?' || c == '\'') s
 
-    template (Plain s) = s
-    template (Verbatim s) = T.replace "'" "?" s
-    slots (Plain s) = replicate (T.count "?" s) Nothing
-    slots (Verbatim s) = map Just $ T.unpack (T.filter special s)
+    -- Even when every question mark is plain, the unsplit SQL can still
+    -- contain apostrophes. Always restore those as fixed SQL.
+    slots (Plain s) = T.foldr (slot Nothing) [] s
+    slots (Verbatim s) = T.foldr (slot (Just '?')) [] s
+    slot question '?' rest = question : rest
+    slot _ '\'' rest = Just '\'' : rest
+    slot _ _ rest = rest
 
     fill (Just c : rest) vals = MySQL.Plain (BBB.fromChar c) : fill rest vals
     fill (Nothing : rest) (v : vs) = v : fill rest vs

@@ -220,7 +220,8 @@ spec = do
                 [executeQQ| INSERT INTO qq_labels VALUES *{rows} |]
                 result <-
                     [sqlQQ| SELECT ?, label, #{name} FROM qq_labels WHERE i IN %{ids} ORDER BY i |]
-                result @== [(Single ("?" :: Text), Single n, Single name) | n <- [name, other]]
+                result
+                    @== map (\n -> (Single ("?" :: Text), Single n, Single name)) [name, other]
                 deleted <- [executeCountQQ| DELETE FROM qq_labels WHERE i IN %{ids} |]
                 deleted @== 2
         it "keeps explicitly trusted literal handling in the driver" $ db $ do
@@ -279,4 +280,4 @@ spec = do
             ret @== [(Single (2 :: Int), Single (3 :: Int))]
 
 warningCodes :: [(Single Text, Single Int, Single Text)] -> [Int]
-warningCodes rows = [code | (_, Single code, _) <- rows]
+warningCodes = map (\(_, Single code, _) -> code)
