@@ -51,7 +51,6 @@ import qualified MpsCustomPrefixTest
 import qualified MpsNoPrefixTest
 import qualified PersistUniqueTest
 import qualified PersistentTest
-import qualified PersistentTestModels as Models
 import qualified PgIntervalTest
 import qualified PrimaryTest
 import qualified RawSqlTest
@@ -59,6 +58,7 @@ import qualified ReadWriteTest
 import qualified Recursive
 import qualified RenameTest
 import qualified ResultErrorSpec
+import qualified SqlQQSpec
 import qualified SumTypeTest
 import qualified TransactionLevelTest
 import qualified TreeTest
@@ -208,20 +208,7 @@ main = do
             forM_ [7, 8, 9] $ \n -> do
                 result <- rawSql sql [PersistInt64 n]
                 result @== [(Single (T.pack "?"), Single n)]
-        describe "sqlQQ" $ do
-            it "keeps question marks in string literals" $ runConnAssert $ do
-                ret <- [sqlQQ| SELECT 'hello world?' |]
-                ret @== [Single (T.pack "hello world?")]
-            it "distinguishes quoted ??, an entity splice and a JSON operator" $ runConnAssert $ do
-                let
-                    name = T.pack "who?"
-                person <- insertEntity $ Models.Person name 42 Nothing
-                ret <-
-                    [sqlQQ|
-                        SELECT 'who??', ?? FROM ^{Models.Person}
-                        WHERE '{"who?": true}'::jsonb ?? #{name}
-                    |]
-                ret @== [(Single name, person)]
+        SqlQQSpec.spec
         UpsertTest.specsWith
             runConnAssert
             UpsertTest.Don'tUpdateNull

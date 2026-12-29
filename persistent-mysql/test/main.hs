@@ -53,6 +53,7 @@ import qualified MpsCustomPrefixTest
 import qualified MpsNoPrefixTest
 import qualified PersistUniqueTest
 import qualified PersistentTest
+import qualified SqlQQSpec
 import qualified TypeLitFieldDefsTest
 
 -- FIXME: Not used... should it be?
@@ -241,6 +242,7 @@ main = do
         PersistentTest.filterOrSpecs db
         ReadWriteTest.specsWith db
         RawSqlTest.specsWith db
+        SqlQQSpec.spec
         UpsertTest.specsWith
             db
             UpsertTest.Don'tUpdateNull

@@ -123,7 +123,12 @@ import Database.Persist.Compatible
 import qualified Data.Vault.Strict as Vault
 import Database.Persist.Postgresql.Internal
 import Database.Persist.Sql
-import Database.Persist.Sql.Raw.Internal (escapePostgresqlPlaceholders)
+import Database.Persist.Sql.Raw.Internal
+    ( SqlDialect (PostgreSQL)
+    , escapePostgresqlPlaceholdersWith
+    , needsSqlMode
+    , setSqlDialect
+    )
 import qualified Database.Persist.Sql.Util as Util
 import Database.Persist.SqlBackend
 import System.IO.Unsafe (unsafePerformIO)
@@ -506,7 +511,7 @@ createBackend logFunc serverVersion smap conn =
         maybe id setConnUpsertSql (upsertFunction upsertSql' serverVersion) $
             setConnInsertManySql insertManySql' $
                 maybe id setConnRepsertManySql (upsertFunction repsertManySql serverVersion) $
-                    modifyConnVault (Vault.insert underlyingConnectionKey conn) $
+                    withConnectionInfo $
                         mkSqlBackend
                             MkSqlBackendArgs
                                 { connPrepare = prepare' conn
@@ -535,16 +540,38 @@ createBackend logFunc serverVersion smap conn =
                                 , connLimitOffset = decorateSQLWithLimitOffset "LIMIT ALL"
                                 , connLogFunc = logFunc
                                 }
+  where
+    withConnectionInfo =
+        setSqlDialect (postgresqlDialect conn)
+            . modifyConnVault (Vault.insert underlyingConnectionKey conn)
+
+-- libpq tracks changes to this parameter without an extra server round trip.
+postgresqlDialect :: PG.Connection -> IO SqlDialect
+postgresqlDialect conn = PG.withConnection conn $ \raw -> do
+    setting <- LibPQ.parameterStatus raw "standard_conforming_strings"
+    pure $ PostgreSQL (setting /= Just "off")
 
 prepare' :: PG.Connection -> Text -> IO Statement
 prepare' conn sql = do
-    ref <- newIORef $ FreshSql (escapePostgresqlPlaceholders sql)
+    let
+        prepare dialect = newIORef $ FreshSql (escapePostgresqlPlaceholdersWith dialect sql)
+    standard <- prepare (PostgreSQL True)
+    legacy <-
+        if needsSqlMode (PostgreSQL True) [sql]
+            then Just <$> prepare (PostgreSQL False)
+            else pure Nothing
+    let
+        getQuery = case legacy of
+            Nothing -> preparedQuery standard
+            Just other -> do
+                dialect <- postgresqlDialect conn
+                preparedQuery $ if dialect == PostgreSQL False then other else standard
     return
         Statement
             { stmtFinalize = return ()
             , stmtReset = return ()
-            , stmtExecute = \vals -> preparedQuery ref >>= \query -> execute' conn query vals
-            , stmtQuery = \vals -> liftIO (preparedQuery ref) >>= \query -> withStmt' conn query vals
+            , stmtExecute = \vals -> getQuery >>= \query -> execute' conn query vals
+            , stmtQuery = \vals -> liftIO getQuery >>= \query -> withStmt' conn query vals
             }
 
 -- One-off statements with unique trace comments can share the original
