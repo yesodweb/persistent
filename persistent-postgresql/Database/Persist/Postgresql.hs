@@ -553,22 +553,19 @@ postgresqlDialect conn = PG.withConnection conn $ \raw -> do
 
 prepare' :: PG.Connection -> Text -> IO Statement
 prepare' conn sql = do
-    -- Force the scan when building the statement. Keeping the Text lets
-    -- ordinary queries share the cache key, without retaining a second
-    -- copy of every distinct statement as an encoded ByteString.
     let
-        prepare dialect = evaluate $ escapePostgresqlPlaceholdersWith dialect sql
+        prepare dialect = newIORef $ FreshSql (escapePostgresqlPlaceholdersWith dialect sql)
     standard <- prepare (PostgreSQL True)
-    getSql <-
+    legacy <-
         if needsSqlMode (PostgreSQL True) [sql]
-            then do
-                legacy <- prepare (PostgreSQL False)
-                pure $ do
-                    dialect <- postgresqlDialect conn
-                    pure $ if dialect == PostgreSQL False then legacy else standard
-            else pure (pure standard)
+            then Just <$> prepare (PostgreSQL False)
+            else pure Nothing
     let
-        getQuery = PG.Query . T.encodeUtf8 <$> getSql
+        getQuery = case legacy of
+            Nothing -> preparedQuery standard
+            Just other -> do
+                dialect <- postgresqlDialect conn
+                preparedQuery $ if dialect == PostgreSQL False then other else standard
     return
         Statement
             { stmtFinalize = return ()
@@ -576,6 +573,26 @@ prepare' conn sql = do
             , stmtExecute = \vals -> getQuery >>= \query -> execute' conn query vals
             , stmtQuery = \vals -> liftIO getQuery >>= \query -> withStmt' conn query vals
             }
+
+-- One-off statements with unique trace comments can share the original
+-- Text with the cache key. Keep a UTF-8 copy on the second execution so
+-- subsequent calls can skip encoding. Only the SQL template is cached.
+data PreparedSql = FreshSql Text | UsedOnce Text | Encoded PG.Query
+
+preparedQuery :: IORef PreparedSql -> IO PG.Query
+preparedQuery ref = do
+    cached <- readIORef ref
+    case cached of
+        FreshSql sql -> do
+            writeIORef ref (UsedOnce sql)
+            pure (encodeQuery sql)
+        UsedOnce sql -> do
+            query <- evaluate (encodeQuery sql)
+            writeIORef ref (Encoded query)
+            pure query
+        Encoded query -> pure query
+  where
+    encodeQuery = PG.Query . T.encodeUtf8
 
 insertSql' :: EntityDef -> [PersistValue] -> InsertSqlResult
 insertSql' ent vals =

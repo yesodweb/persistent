@@ -75,13 +75,15 @@ legacyStringSpec = do
         -- The first -- starts a comment only when the backslash is literal.
         let
             sql = "SELECT 'a\\' -- ', ?::int -- end\n, ?::int"
-        rawExecute "SET LOCAL standard_conforming_strings = on" []
-        firstRows <- rawSql sql [PersistInt64 7]
-        firstRows @== [(Single ("a\\" :: T.Text), Single (7 :: Int))]
-        rawExecute "SET LOCAL standard_conforming_strings = off" []
-        secondRows <- rawSql sql [PersistInt64 3, PersistInt64 7]
-        secondRows
-            @== [(Single ("a' -- " :: T.Text), Single (3 :: Int), Single (7 :: Int))]
+        -- Switch back to each mode after its encoded query has been cached.
+        forM_ [7, 8, 9] $ \n -> do
+            rawExecute "SET LOCAL standard_conforming_strings = on" []
+            firstRows <- rawSql sql [PersistInt64 n]
+            firstRows @== [(Single ("a\\" :: T.Text), Single n)]
+            rawExecute "SET LOCAL standard_conforming_strings = off" []
+            secondRows <- rawSql sql [PersistInt64 3, PersistInt64 n]
+            secondRows
+                @== [(Single ("a' -- " :: T.Text), Single (3 :: Int), Single n)]
     it "protects a literal question mark in rawExecute" $ runConnAssert $ do
         rawExecute "SET LOCAL standard_conforming_strings = off" []
         rawExecute "SET LOCAL application_name = 'it\\'s?'" []
