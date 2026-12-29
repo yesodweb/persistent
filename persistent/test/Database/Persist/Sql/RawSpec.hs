@@ -1,8 +1,10 @@
 module Database.Persist.Sql.RawSpec where
 
 import Control.Exception (evaluate)
+import Data.Int (Int64)
 import qualified Data.Text as T
 import Database.Persist.Sql.Raw.Internal
+import System.Mem (getAllocationCounter)
 import Test.Hspec
 
 spec :: Spec
@@ -34,3 +36,50 @@ spec = describe "Sql.Raw" $ do
             let
                 prefix = "SELECT ? " <> T.replicate 32 "/* "
             escapePostgresqlPlaceholders (prefix <> "?") `shouldBe` (prefix <> "??")
+
+    describe "allocations for wide SELECTs" $ do
+        let
+            cols =
+                T.intercalate ", " $
+                    map (\i -> "\"items\".\"col_" <> T.pack (show i) <> "\"") [1 .. 400 :: Int]
+            sql =
+                "SELECT "
+                    <> cols
+                    <> " FROM \"items\" WHERE \"status\" <> 'it''s archived'"
+                    <> " -- filter: don't match deleted\n"
+                    <> " AND \"id\" IN (?, ?, ?)"
+                    <> " /*action='getItem',route='/v1/items',traceparent='00-4bf92f3577b34da6'*/"
+        it "passes through ordinary parameterized SQL without tokenizing each column" $
+            checkAllocation 80 escapePostgresqlPlaceholders sql sql
+        it "only splits where needed to escape quoted question marks" $
+            checkAllocation
+                192
+                escapePostgresqlPlaceholders
+                (sql <> " AND name = '?'")
+                (sql <> " AND name = '??'")
+        it "expands entity selections before statement caching" $
+            checkAllocation
+                80
+                (substituteEntityPlaceholders ["items.id"])
+                ("SELECT ??, " <> cols)
+                ("SELECT items.id, " <> cols)
+
+-- CI disables optimization. Allow for the Text fold and, when escaping
+-- quoted marks, the additional cost of Text.break in these builds.
+checkAllocation
+    :: Int64 -> (T.Text -> T.Text) -> T.Text -> T.Text -> Expectation
+checkAllocation bytesPerChar render sql expected = do
+    size <- evaluate (T.length sql)
+    _ <- measure render sql
+    (out, allocated) <- measure render sql
+    out `shouldBe` expected
+    allocated `shouldSatisfy` (<= bytesPerChar * fromIntegral size)
+
+{-# NOINLINE measure #-}
+measure :: (T.Text -> T.Text) -> T.Text -> IO (T.Text, Int64)
+measure render sql = do
+    start <- getAllocationCounter
+    out <- evaluate (render sql)
+    _ <- evaluate (T.length out)
+    end <- getAllocationCounter
+    pure (out, start - end)
