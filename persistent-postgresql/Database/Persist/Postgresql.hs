@@ -583,15 +583,18 @@ preparedQuery :: IORef PreparedSql -> IO PG.Query
 preparedQuery ref = do
     cached <- readIORef ref
     case cached of
-        FreshSql sql -> do
-            writeIORef ref (UsedOnce sql)
-            pure (encodeQuery sql)
-        UsedOnce sql -> do
-            query <- evaluate (encodeQuery sql)
-            writeIORef ref (Encoded query)
-            pure query
+        -- Encoded is terminal. Recheck any earlier state atomically so
+        -- a late first use cannot overwrite a cached template.
         Encoded query -> pure query
+        _ -> atomicModifyIORef' ref advance
   where
+    advance (FreshSql sql) = (UsedOnce sql, encodeQuery sql)
+    advance (UsedOnce sql) =
+        let
+            query = encodeQuery sql
+         in
+            (Encoded query, query)
+    advance cached@(Encoded query) = (cached, query)
     encodeQuery = PG.Query . T.encodeUtf8
 
 insertSql' :: EntityDef -> [PersistValue] -> InsertSqlResult
