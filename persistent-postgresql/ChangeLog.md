@@ -1,5 +1,11 @@
 # Changelog for persistent-postgresql
 
+# Unreleased
+
+* [#1660](https://github.com/yesodweb/persistent/pull/1660)
+  * Reduce allocation when reading PostgreSQL `int2`, `int4` and `int8` columns
+    with `bytestring` 0.12 or newer.
+
 # 2.14.3.1
 
 * [#1375](https://github.com/yesodweb/persistent/pull/1375)
