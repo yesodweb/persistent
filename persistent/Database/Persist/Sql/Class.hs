@@ -238,13 +238,16 @@ instance (RawSql a, RawSql b) => RawSql (a, b) where
             getType = error "RawSql.getType"
 
             colCountFst = fst $ rawSqlCols (error "RawSql.getType2") (fst x)
-            processRow row =
-                let
-                    (rowFst, rowSnd) = splitAt colCountFst row
-                 in
-                    (,)
-                        <$> rawSqlProcessRow rowFst
-                        <*> rawSqlProcessRow rowSnd
+            -- Separate take and drop avoid splitAt's deferred pairs. The
+            -- prefix stays lazy, so a failed decoder can stop early.
+            -- A constant width lets GHC simplify the common Single case.
+            processRow
+                | colCountFst == 1 = decode 1
+                | otherwise = decode colCountFst
+            decode n row =
+                (,)
+                    <$> rawSqlProcessRow (take n row)
+                    <*> rawSqlProcessRow (drop n row)
          in
             colCountFst `seq` processRow
 

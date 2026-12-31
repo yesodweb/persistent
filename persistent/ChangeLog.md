@@ -1,5 +1,11 @@
 # Changelog for persistent
 
+# Unreleased
+
+* [#1663](https://github.com/yesodweb/persistent/pull/1663)
+    * Reduce temporary allocation when decoding `rawSql` tuples, especially wide
+      and left-nested projections.
+
 # 2.18.1.1
 * [#1375](https://github.com/yesodweb/persistent/pull/1375)
     * Keep `rawSql` from expanding `??` inside quoted text or SQL comments
