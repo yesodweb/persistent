@@ -57,6 +57,13 @@ PrimaryModel
     Primary name age
     deriving Eq Show
 
+ReorderedPrimary
+    a Int
+    label Text
+    b Int
+    Primary b a
+    deriving Eq Show
+
 IsMigrationOnly
     name Text
     age Int
@@ -171,6 +178,12 @@ spec = describe "{to,from}PersistValues" $ do
                     , entityVal =
                         PrimaryModel "hey" 30
                     }
+        it "builds a composite key in Primary order, even for fields of the same type" $ do
+            let
+                values = [PersistInt64 10, PersistText "between", PersistInt64 20]
+                record = ReorderedPrimary 10 "between" 20
+            parseEntityValues (entityDef (Proxy @ReorderedPrimary)) values
+                `shouldBe` Right (Entity (ReorderedPrimaryKey 20 10) record)
         describe "IsMigrationOnly" $ do
             subject
                 [ PersistInt64 20

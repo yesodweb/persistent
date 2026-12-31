@@ -169,6 +169,12 @@ parseEntityValues
     => EntityDef -> [PersistValue] -> Either Text (Entity record)
 parseEntityValues t vals =
     case entityPrimary t of
+        -- Generated keys use the order of the Primary declaration, which
+        -- can differ from the order of the columns in the record.
+        Just _ | Just mkKey <- keyFromRecordM -> do
+            record <- fromPersistValues vals
+            pure (Entity (mkKey record) record)
+        -- Handwritten instances may not provide keyFromRecordM.
         Just pdef ->
             let
                 pks = fmap fieldHaskell $ compositeFields pdef
