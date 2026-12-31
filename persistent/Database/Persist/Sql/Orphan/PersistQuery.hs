@@ -23,8 +23,7 @@ import Data.Conduit
 import qualified Data.Conduit.List as CL
 import Data.Foldable (toList)
 import Data.Int (Int64)
-import Data.List (find, inits, transpose)
-import Data.Maybe (isJust)
+import Data.List (inits, transpose)
 import Data.Monoid (Monoid (..))
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -168,15 +167,8 @@ instance PersistQueryRead SqlBackend where
                         [PersistInt64 x] -> return [PersistInt64 x]
                         [PersistDouble x] -> return [PersistInt64 (truncate x)] -- oracle returns Double
                         _ -> return xs
-                Just pdef ->
-                    let
-                        pks = map fieldHaskell $ toList $ compositeFields pdef
-                        keyvals =
-                            map snd $
-                                filter (\(a, _) -> let ret = isJust (find (== a) pks) in ret) $
-                                    zip (map fieldHaskell $ getEntityFields t) xs
-                     in
-                        return keyvals
+                -- dbIdColumns already selects only the key, in Primary order.
+                Just _ -> return xs
             case keyFromValues keyvals of
                 Right k -> return k
                 Left err -> error $ "selectKeysImpl: keyFromValues failed" <> show err

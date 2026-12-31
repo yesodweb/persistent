@@ -26,10 +26,12 @@ module Database.Persist.TH.ToFromPersistValuesSpec where
 
 import TemplateTestImports
 
+import Control.Exception (evaluate)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NEL
 import Database.Persist.Class.PersistEntity
 import Database.Persist.Sql.Util
+import System.Mem (getAllocationCounter)
 
 instance (PersistFieldSql a) => PersistFieldSql (NonEmpty a) where
     sqlType _ = SqlString
@@ -82,6 +84,19 @@ HasNonEmptyListKeyField
     names (NonEmpty (Key NormalModel))
     deriving Eq Show
 |]
+
+-- Warm the decoder once, then force both key components inside the measurement.
+-- NOINLINE keeps the second call from reusing the first result.
+{-# NOINLINE keyAllocation #-}
+keyAllocation :: [PersistValue] -> IO Int64
+keyAllocation row = do
+    before <- getAllocationCounter
+    let
+        key = entityKey <$> parseEntityValues (entityDef (Proxy @PrimaryModel)) row
+    correct <- evaluate (key == Right (PrimaryModelKey "hey" 30))
+    after <- getAllocationCounter
+    correct `shouldBe` True
+    pure (before - after)
 
 spec :: Spec
 spec = describe "{to,from}PersistValues" $ do
@@ -178,6 +193,13 @@ spec = describe "{to,from}PersistValues" $ do
                     , entityVal =
                         PrimaryModel "hey" 30
                     }
+        it "bounds allocation when decoding a natural key" $ do
+            let
+                values = [PersistText "hey", PersistInt64 30]
+            _ <- keyAllocation values
+            bytes <- keyAllocation values
+            -- GHC 9.8 at -O0 used over 9 KB when decoding key fields twice.
+            bytes `shouldSatisfy` (< 5000)
         it "builds a composite key in Primary order, even for fields of the same type" $ do
             let
                 values = [PersistInt64 10, PersistText "between", PersistInt64 20]

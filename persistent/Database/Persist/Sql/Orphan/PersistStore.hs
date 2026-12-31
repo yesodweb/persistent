@@ -277,6 +277,8 @@ instance PersistStoreWrite SqlBackend where
                     case entityPrimary t of
                         Nothing ->
                             error $ "ISRManyKeys is used when Primary is defined " ++ show sql
+                        -- Match parseEntityValues even when Primary reorders fields.
+                        Just _ | Just mkKey <- keyFromRecordM -> return (mkKey val)
                         Just pdef ->
                             let
                                 pks = Foldable.toList $ fmap fieldHaskell $ compositeFields pdef
