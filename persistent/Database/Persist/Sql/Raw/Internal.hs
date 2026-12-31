@@ -10,7 +10,7 @@ module Database.Persist.Sql.Raw.Internal
 import Control.Applicative ((<|>))
 import Control.Monad (void)
 import qualified Data.Attoparsec.Text as A
-import Data.Char (isAlphaNum)
+import Data.Char (isAlphaNum, isSpace)
 import Data.Text (Text)
 import qualified Data.Text as T
 
@@ -82,8 +82,13 @@ questionMarkFragments sql = go Outside [] sql
       where
         (before, rest) = T.break (== '?') input
         here = T.foldl' advance state before
-        (marks, after) = T.span (== '?') rest
+        -- Commas and whitespace between plain binds cannot start a quote
+        -- or comment. Keep an entire IN list in one fragment.
+        (marks, after) = T.span (if plain here then isBindListChar else (== '?')) rest
         token = if plain here then Plain marks else Quoted marks
+    isBindListChar '?' = True
+    isBindListChar ',' = True
+    isBindListChar c = isSpace c
 
 -- A dash or slash followed by a question mark cannot start a comment.
 plain :: ScanState -> Bool

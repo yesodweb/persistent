@@ -4,8 +4,9 @@
 
 * [#1659](https://github.com/yesodweb/persistent/pull/1659)
   * Use the [placeholder allocation fix](https://github.com/yesodweb/persistent/issues/1658)
-    in `persistent-2.18.1.2`. Keep a UTF-8 copy of a statement only when
-    it runs again, reducing memory retained for queries with unique trace comments.
+    in `persistent-2.18.1.2`. Share the original SQL with the cache key on
+    first use, even for trace comments containing question marks. Cache the
+    encoded template on the second use.
 
 # 2.14.3.1
 

@@ -538,7 +538,7 @@ createBackend logFunc serverVersion smap conn =
 
 prepare' :: PG.Connection -> Text -> IO Statement
 prepare' conn sql = do
-    ref <- newIORef $ FreshSql (escapePostgresqlPlaceholders sql)
+    ref <- newIORef $ FreshSql sql
     return
         Statement
             { stmtFinalize = return ()
@@ -547,9 +547,9 @@ prepare' conn sql = do
             , stmtQuery = \vals -> liftIO (preparedQuery ref) >>= \query -> withStmt' conn query vals
             }
 
--- One-off statements with unique trace comments can share the original
--- Text with the cache key. Keep a UTF-8 copy on the second execution so
--- subsequent calls can skip encoding. Only the SQL template is cached.
+-- Store the original cache key through the first use. A question mark in
+-- a trace comment can otherwise keep an entire second Text alive. Repeat
+-- escaping on the second use and cache the encoded template from then on.
 data PreparedSql = FreshSql Text | UsedOnce Text | Encoded PG.Query
 
 preparedQuery :: IORef PreparedSql -> IO PG.Query
@@ -568,7 +568,7 @@ preparedQuery ref = do
          in
             (Encoded query, query)
     advance cached@(Encoded query) = (cached, query)
-    encodeQuery = PG.Query . T.encodeUtf8
+    encodeQuery = PG.Query . T.encodeUtf8 . escapePostgresqlPlaceholders
 
 insertSql' :: EntityDef -> [PersistValue] -> InsertSqlResult
 insertSql' ent vals =

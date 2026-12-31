@@ -57,6 +57,15 @@ spec = describe "Sql.Raw" $ do
                 escapePostgresqlPlaceholders
                 (sql <> " AND name = '?'")
                 (sql <> " AND name = '??'")
+        it "keeps a long bind list together when a trace comment needs escaping" $ do
+            let
+                binds = T.intercalate "," (replicate 10000 "?")
+                prefix = "SELECT 1 WHERE id IN (" <> binds <> ") /* route=/items"
+            checkAllocation
+                192
+                escapePostgresqlPlaceholders
+                (prefix <> "?limit=10 */")
+                (prefix <> "??limit=10 */")
         it "expands entity selections before statement caching" $
             checkAllocation
                 80
