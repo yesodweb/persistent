@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE FlexibleContexts #-}
 {-# LANGUAGE NamedFieldPuns #-}
 {-# LANGUAGE OverloadedStrings #-}
@@ -45,6 +46,9 @@ import qualified Database.PostgreSQL.Simple.Types as PG
 import qualified Blaze.ByteString.Builder.Char8 as BBB
 import Control.Monad
 import Data.ByteString (ByteString)
+#if MIN_VERSION_bytestring(0,12,0)
+import qualified Data.ByteString.Char8 as B8
+#endif
 import qualified Data.ByteString.Builder as BB
 import Data.Fixed (Pico)
 import qualified Data.IntMap as I
@@ -129,6 +133,27 @@ type Getter a = PGFF.FieldParser a
 convertPV :: (PGFF.FromField a) => (a -> b) -> Getter b
 convertPV f = (fmap f .) . PGFF.fromField
 
+-- PostgreSQL sends scalar integer columns as signed decimal text. Leave
+-- nulls, other types and incomplete parses to the original FromField
+-- instance so that it still reports conversion errors.
+getInt64 :: Getter PersistValue
+#if MIN_VERSION_bytestring(0,12,0)
+getInt64 field input
+    | Just bs <- input
+    , integerOid (PGFF.typeOid field)
+    , Just (i, remaining) <- B8.readInt64 bs
+    , B8.null remaining = pure (PersistInt64 i)
+    | otherwise = convertPV PersistInt64 field input
+  where
+    -- getGetter is also callable with a Field supplied by the caller.
+    integerOid oid =
+        oid == PGFF.typoid PS.int2
+            || oid == PGFF.typoid PS.int4
+            || oid == PGFF.typoid PS.int8
+#else
+getInt64 = convertPV PersistInt64
+#endif
+
 builtinGetters :: I.IntMap (Getter PersistValue)
 builtinGetters =
     I.fromList
@@ -136,9 +161,9 @@ builtinGetters =
         , (k PS.bytea, convertPV (PersistByteString . unBinary))
         , (k PS.char, convertPV PersistText)
         , (k PS.name, convertPV PersistText)
-        , (k PS.int8, convertPV PersistInt64)
-        , (k PS.int2, convertPV PersistInt64)
-        , (k PS.int4, convertPV PersistInt64)
+        , (k PS.int8, getInt64)
+        , (k PS.int2, getInt64)
+        , (k PS.int4, getInt64)
         , (k PS.text, convertPV PersistText)
         , (k PS.xml, convertPV (PersistByteString . unUnknown))
         , (k PS.float4, convertPV PersistDouble)

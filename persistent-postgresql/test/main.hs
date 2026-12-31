@@ -37,6 +37,7 @@ import qualified ForeignKey
 import qualified GeneratedColumnTestSQL
 import qualified HtmlTest
 import qualified ImplicitUuidSpec
+import qualified IntegerSpec
 import qualified JSONTest
 import qualified LargeNumberTest
 import qualified LongIdentifierTest
@@ -182,6 +183,7 @@ main = do
         EmbedTest.specsWith runConnAssert
         EmbedOrderTest.specsWith runConnAssert
         LargeNumberTest.specsWith runConnAssert
+        IntegerSpec.spec
         ForeignKey.specsWith runConnAssert
         UniqueTest.specsWith runConnAssert
         MaxLenTest.specsWith runConnAssert
