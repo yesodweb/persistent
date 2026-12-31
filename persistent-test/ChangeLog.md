@@ -1,3 +1,9 @@
+# Unreleased
+
+* [#1662](https://github.com/yesodweb/persistent/pull/1662)
+  * Test that natural keys round-trip through inserts and reads when the
+    declared key order differs from the record field order.
+
 # 2.13.2.2
 
 * [#1375](https://github.com/yesodweb/persistent/pull/1375)

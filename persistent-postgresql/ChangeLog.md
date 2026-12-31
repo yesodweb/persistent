@@ -1,5 +1,11 @@
 # Changelog for persistent-postgresql
 
+# Unreleased
+
+* [#1662](https://github.com/yesodweb/persistent/pull/1662)
+  * Read generated primary-key columns back from PostgreSQL so `insert` and
+    `insertEntity` return the stored key.
+
 # 2.14.3.1
 
 * [#1375](https://github.com/yesodweb/persistent/pull/1375)

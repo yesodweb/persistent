@@ -91,6 +91,16 @@ DataTypeTable no-json
     jsonb Value
 |]
 
+share
+    [mkPersist sqlSettings, mkMigrate "generatedPrimaryMigration"]
+    [persistLowerCase|
+GeneratedPrimary
+    computed Int generated=source
+    source Int
+    Primary computed
+    deriving Eq Show
+|]
+
 instance Arbitrary DataTypeTable where
     arbitrary =
         DataTypeTable
@@ -230,6 +240,11 @@ main = do
         TreeTest.specsWith runConnAssert
         PersistUniqueTest.specsWith runConnAssert
         PrimaryTest.specsWith runConnAssert
+        it "returns the generated natural key instead of the supplied placeholder" $ runConnAssert $ do
+            _ <- runMigrationSilent generatedPrimaryMigration
+            insert_ (GeneratedPrimary 0 0)
+            row <- insertEntity (GeneratedPrimary 0 42)
+            row @== Entity (GeneratedPrimaryKey 42) (GeneratedPrimary 42 42)
         CustomPersistFieldTest.specsWith runConnAssert
         CustomPrimaryKeyReferenceTest.specsWith runConnAssert
         MigrationColumnLengthTest.specsWith runConnAssert

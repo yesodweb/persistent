@@ -54,6 +54,10 @@ specsWith runDb = describe "primary key reference" $ do
         key <- insert $ Foo "name"
         keyFromRaw <- rawSql "SELECT name FROM foo LIMIT 1" []
         [key] @== keyFromRaw
+    it "returns the key as serialized by PersistField" $ runDb $ do
+        -- Packing a String into Text replaces an unpaired surrogate.
+        key <- insert (Foo "\xD800")
+        key @== FooKey "\xFFFD"
     it "returns the inserted row even when its reversed key also exists" $ runDb $ do
         let
             fresh = ReversedPrimary 10 "new" 20

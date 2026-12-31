@@ -27,9 +27,8 @@ import qualified Data.Conduit.List as CL
 import qualified Data.Foldable as Foldable
 import Data.Function (on)
 import Data.Int (Int64)
-import Data.List (find, nubBy)
+import Data.List (nubBy)
 import qualified Data.Map as Map
-import Data.Maybe (isJust)
 import Data.Text (Text, unpack)
 import qualified Data.Text as T
 import Data.Void (Void)
@@ -273,23 +272,19 @@ instance PersistStoreWrite SqlBackend where
                             Right k -> return k
                             Left err -> throw $ "ISRInsertGet: keyFromValues failed: " `mappend` err
                 ISRManyKeys sql fs -> do
-                    rawExecute sql vals
-                    case entityPrimary t of
-                        Nothing ->
-                            error $ "ISRManyKeys is used when Primary is defined " ++ show sql
-                        -- Match parseEntityValues even when Primary reorders fields.
-                        Just _ | Just mkKey <- keyFromRecordM -> return (mkKey val)
-                        Just pdef ->
-                            let
-                                pks = Foldable.toList $ fmap fieldHaskell $ compositeFields pdef
-                                keyvals =
-                                    map snd $
-                                        filter (\(a, _) -> let ret = isJust (find (== a) pks) in ret) $
-                                            zip (map fieldHaskell $ getEntityFields t) fs
-                             in
-                                case keyFromValues keyvals of
-                                    Right k -> return k
-                                    Left e -> error $ "ISRManyKeys: unexpected keyvals result: " `mappend` unpack e
+                    -- Use the serialized inputs so field conversions are reflected
+                    -- in the returned key. Generated columns are absent from fs.
+                    let
+                        fields = filter isFieldNotGenerated (getEntityFields t)
+                        inputs = zip (map fieldHaskell fields) fs
+                        keyValue field = lookup (fieldHaskell field) inputs
+                    case traverse keyValue (getEntityKeyFields t) of
+                        Nothing -> error "ISRManyKeys: missing primary key column"
+                        Just keyvals -> do
+                            rawExecute sql vals
+                            case keyFromValues (Foldable.toList keyvals) of
+                                Right k -> return k
+                                Left e -> error $ "ISRManyKeys: unexpected keyvals result: " `mappend` unpack e
 
         return key
       where

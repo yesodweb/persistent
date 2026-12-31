@@ -90,13 +90,13 @@ HasNonEmptyListKeyField
 {-# NOINLINE keyAllocation #-}
 keyAllocation :: [PersistValue] -> IO Int64
 keyAllocation row = do
-    before <- getAllocationCounter
+    countBefore <- getAllocationCounter
     let
         key = entityKey <$> parseEntityValues (entityDef (Proxy @PrimaryModel)) row
     correct <- evaluate (key == Right (PrimaryModelKey "hey" 30))
-    after <- getAllocationCounter
+    countAfter <- getAllocationCounter
     correct `shouldBe` True
-    pure (before - after)
+    pure (countBefore - countAfter)
 
 spec :: Spec
 spec = describe "{to,from}PersistValues" $ do

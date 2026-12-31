@@ -1,5 +1,12 @@
 # Changelog for persistent
 
+# Unreleased
+
+* [#1662](https://github.com/yesodweb/persistent/pull/1662)
+    * Decode natural-key fields once and respect `Primary` order when inserting
+      records, loading entities and selecting keys. Fixes
+      [#780](https://github.com/yesodweb/persistent/issues/780).
+
 # 2.18.1.1
 * [#1375](https://github.com/yesodweb/persistent/pull/1375)
     * Keep `rawSql` from expanding `??` inside quoted text or SQL comments
