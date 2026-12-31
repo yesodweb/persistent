@@ -63,6 +63,7 @@ test-suite test
     CustomConstraintTest
     EquivalentTypeTestPostgres
     ImplicitUuidSpec
+    IntegerSpec
     JSONTest
     MigrationReferenceSpec
     MigrationSpec
