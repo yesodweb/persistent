@@ -47,6 +47,8 @@ library
     Database.Persist.Postgresql.Internal.Migration
     Database.Persist.Postgresql.JSON
 
+  other-modules: Database.Persist.Postgresql.Internal.Timestamp
+
   ghc-options:      -Wall
   default-language: Haskell2010
 
@@ -69,6 +71,7 @@ test-suite test
     PgInit
     PgIntervalTest
     ResultErrorSpec
+    TimestampSpec
     UpsertWhere
 
   ghc-options:      -Wall
