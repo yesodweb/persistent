@@ -47,7 +47,7 @@ library
     Database.Persist.Postgresql.Internal.Migration
     Database.Persist.Postgresql.JSON
 
-  other-modules: Database.Persist.Postgresql.Internal.Timestamp
+  other-modules:    Database.Persist.Postgresql.Internal.Timestamp
 
   ghc-options:      -Wall
   default-language: Haskell2010
