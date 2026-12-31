@@ -238,13 +238,20 @@ instance (RawSql a, RawSql b) => RawSql (a, b) where
             getType = error "RawSql.getType"
 
             colCountFst = fst $ rawSqlCols (error "RawSql.getType2") (fst x)
+            -- Both parsers need the split on a successful row. Match the
+            -- recursive pair strictly so we only allocate the prefix spine,
+            -- leaving the field values and the remaining columns lazy.
+            splitColumns n xs | n <= 0 = ([], xs)
+            splitColumns _ [] = ([], [])
+            splitColumns n (v : vs) =
+                case splitColumns (n - 1) vs of
+                    (prefix, rest) -> (v : prefix, rest)
             processRow row =
-                let
-                    (rowFst, rowSnd) = splitAt colCountFst row
-                 in
-                    (,)
-                        <$> rawSqlProcessRow rowFst
-                        <*> rawSqlProcessRow rowSnd
+                case splitColumns colCountFst row of
+                    (rowFst, rowSnd) ->
+                        (,)
+                            <$> rawSqlProcessRow rowFst
+                            <*> rawSqlProcessRow rowSnd
          in
             colCountFst `seq` processRow
 
