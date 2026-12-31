@@ -1,5 +1,11 @@
 # Changelog for persistent-postgresql
 
+# Unreleased
+
+* [#1661](https://github.com/yesodweb/persistent/pull/1661)
+  * Reduce allocation when decoding ISO `timestamp` and UTC `timestamptz`
+    columns. Other formats and offsets still use the driver’s parser.
+
 # 2.14.3.1
 
 * [#1375](https://github.com/yesodweb/persistent/pull/1375)

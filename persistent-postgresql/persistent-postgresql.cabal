@@ -107,6 +107,19 @@ test-suite test
 
   default-language: Haskell2010
 
+benchmark timestamp-allocations
+  type:             exitcode-stdio-1.0
+  main-is:          bench/Timestamp.hs
+  other-modules:    Database.Persist.Postgresql.Internal.Timestamp
+  ghc-options:      -Wall
+  build-depends:
+      base               >=4.9 && <5
+    , bytestring
+    , postgresql-simple  >=0.6.1 && <0.8
+    , time
+
+  default-language: Haskell2010
+
 executable conn-kill
   buildable:        False
   main-is:          Main.hs
