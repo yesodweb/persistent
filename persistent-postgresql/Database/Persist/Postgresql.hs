@@ -126,6 +126,7 @@ import Database.Persist.Sql
 import Database.Persist.Sql.Raw.Internal (escapePostgresqlPlaceholders)
 import qualified Database.Persist.Sql.Util as Util
 import Database.Persist.SqlBackend
+import Database.Persist.SqlBackend.Internal.InsertSqlResult (plainInsertKey)
 import System.IO.Unsafe (unsafePerformIO)
 
 -- | A @libpq@ connection string.  A simple example of connection
@@ -506,7 +507,7 @@ createBackend logFunc serverVersion smap conn =
         maybe id setConnUpsertSql (upsertFunction upsertSql' serverVersion) $
             setConnInsertManySql insertManySql' $
                 maybe id setConnRepsertManySql (upsertFunction repsertManySql serverVersion) $
-                    modifyConnVault (Vault.insert underlyingConnectionKey conn) $
+                    modifyConnVault installConnection $
                         mkSqlBackend
                             MkSqlBackendArgs
                                 { connPrepare = prepare' conn
@@ -535,6 +536,10 @@ createBackend logFunc serverVersion smap conn =
                                 , connLimitOffset = decorateSQLWithLimitOffset "LIMIT ALL"
                                 , connLogFunc = logFunc
                                 }
+  where
+    installConnection =
+        Vault.insert plainInsertKey plainInsert
+            . Vault.insert underlyingConnectionKey conn
 
 prepare' :: PG.Connection -> Text -> IO Statement
 prepare' conn sql = do
@@ -549,18 +554,31 @@ prepare' conn sql = do
             }
 
 insertSql' :: EntityDef -> [PersistValue] -> InsertSqlResult
-insertSql' ent vals =
+insertSql' ent vals = fst (insertStatements ent vals)
+
+-- The adapter owns the entire statement. Only use our write-only variant
+-- if the statement still matches the one produced by this backend.
+plainInsert :: EntityDef -> Text -> Maybe Text
+plainInsert ent sql =
+    case insertStatements ent [] of
+        (ISRSingle returning, Just plain) | returning == sql -> Just plain
+        _ -> Nothing
+
+-- PostgreSQL requires SELECT on columns named in RETURNING. Keep the
+-- plain insert for insert_ on tables with a generated natural key.
+insertStatements :: EntityDef -> [PersistValue] -> (InsertSqlResult, Maybe Text)
+insertStatements ent vals =
     case getEntityId ent of
         EntityIdNaturalKey pk
             | any (not . isFieldNotGenerated) (compositeFields pk) ->
-                ISRSingle
-                    ( sql
-                        <> " RETURNING "
-                        <> Util.commaSeparated (NEL.toList $ Util.dbIdColumnsEsc escapeF ent)
-                    )
-            | otherwise -> ISRManyKeys sql (recordValues (getEntityFields ent) vals)
+                let
+                    columns = Util.commaSeparated $ NEL.toList $ Util.dbIdColumnsEsc escapeF ent
+                 in
+                    (ISRSingle (sql <> " RETURNING " <> columns), Just sql)
+            | otherwise ->
+                (ISRManyKeys sql (recordValues (getEntityFields ent) vals), Nothing)
         EntityIdField field ->
-            ISRSingle (sql <> " RETURNING " <> escapeF (fieldDB field))
+            (ISRSingle (sql <> " RETURNING " <> escapeF (fieldDB field)), Nothing)
   where
     -- ISRManyKeys is in record order. Only the actual binds omit generated columns.
     recordValues (field : fields) xs

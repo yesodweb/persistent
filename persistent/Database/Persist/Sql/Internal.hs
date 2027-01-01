@@ -32,10 +32,15 @@ import Database.Persist.Types
 naturalKeyValues :: EntityDef -> [PersistValue] -> Maybe [PersistValue]
 naturalKeyValues def values =
     traverse
-        (\field -> lookup (fieldHaskell field) row)
+        (\field -> findValue (fieldHaskell field) fields values)
         (toList $ getEntityKeyFields def)
   where
-    row = zip (map fieldHaskell $ getEntityFields def) values
+    fields = getEntityFieldsDatabase def
+    findValue name (field : rest) xs@(value : remaining)
+        | not (isHaskellField field) = findValue name rest xs
+        | fieldHaskell field == name = Just value
+        | otherwise = findValue name rest remaining
+    findValue _ _ _ = Nothing
 
 -- | Record of functions to override the default behavior in 'mkColumns'.  It is
 -- recommended you initialize this with 'emptyBackendSpecificOverrides' and

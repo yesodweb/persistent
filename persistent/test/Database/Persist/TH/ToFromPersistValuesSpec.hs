@@ -62,9 +62,30 @@ PrimaryModel
 
 ReorderedPrimary
     a Int
+    obsolete Int MigrationOnly
     label Text
     b Int
     Primary b a
+    deriving Eq Show
+
+WideNaturalKey
+    first Int
+    a Int
+    b Int
+    c Int
+    d Int
+    e Int
+    f Int
+    g Int
+    h Int
+    i Int
+    j Int
+    k Int
+    l Int
+    m Int
+    n Int
+    final Int
+    Primary first final
     deriving Eq Show
 
 IsMigrationOnly
@@ -110,15 +131,17 @@ DefaultProjection
     pure (map omitProjection declarations)
  )
 
--- Warm the decoder once, then force both key components inside the measurement.
--- NOINLINE keeps the second call from reusing the first result.
+-- Share the schema between rows, as selectSourceRes does. Force both
+-- key components and keep the warm-up out of the measured call.
 {-# NOINLINE keyAllocation #-}
-keyAllocation :: [PersistValue] -> IO Int64
-keyAllocation row = do
+keyAllocation
+    :: (PersistEntity record)
+    => EntityDef -> [PersistValue] -> Key record -> IO Int64
+keyAllocation def row expected = do
     countBefore <- getAllocationCounter
     let
-        key = entityKey <$> parseEntityValues (entityDef (Proxy @PrimaryModel)) row
-    correct <- evaluate (key == Right (PrimaryModelKey "hey" 30))
+        key = entityKey <$> parseEntityValues def row
+    correct <- evaluate (key == Right expected)
     countAfter <- getAllocationCounter
     correct `shouldBe` True
     pure (countBefore - countAfter)
@@ -220,11 +243,21 @@ spec = describe "{to,from}PersistValues" $ do
                     }
         it "bounds allocation when decoding a natural key" $ do
             let
+                def = entityDef (Proxy @PrimaryModel)
                 values = [PersistText "hey", PersistInt64 30]
-            _ <- keyAllocation values
-            bytes <- keyAllocation values
-            -- GHC 9.8 at -O0 used over 9 KB when decoding key fields twice.
+                expected = PrimaryModelKey "hey" 30
+            _ <- keyAllocation def values expected
+            bytes <- keyAllocation def values expected
             bytes `shouldSatisfy` (< 5000)
+        it "avoids allocating a field list for each wide row" $ do
+            let
+                def = entityDef (Proxy @WideNaturalKey)
+                values = map PersistInt64 [1 .. 16]
+                expected = WideNaturalKeyKey 1 16
+            _ <- keyAllocation def values expected
+            bytes <- keyAllocation def values expected
+            -- GHC 9.8 at -O0 allocated 18.2 KB before and 12.9 KB after.
+            bytes `shouldSatisfy` (< 16000)
         it "builds a composite key in Primary order, even for fields of the same type" $ do
             let
                 values = [PersistInt64 10, PersistText "between", PersistInt64 20]

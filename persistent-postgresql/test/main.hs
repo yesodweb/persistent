@@ -250,6 +250,30 @@ main = do
             local (setConnHooks insertOnly) $ do
                 insert_ (GeneratedPrimary 0 1)
                 withReaderT SqlWriteBackend $ insert_ (GeneratedPrimary 0 2)
+        it "passes the original generated key definition to insert_ adapters" $ runConnAssert $ do
+            _ <- runMigrationSilent generatedPrimaryMigration
+            let
+                custom conn =
+                    conn
+                        { Sql.connInsertSql = \def _ ->
+                            let
+                                keyColumn
+                                    | any (not . isFieldNotGenerated) (getEntityKeyFields def) = "DEFAULT"
+                                    | otherwise = "?"
+                             in
+                                Sql.ISRManyKeys
+                                    ( T.pack $
+                                        "INSERT INTO generated_primary(computed, source) VALUES ("
+                                            <> keyColumn
+                                            <> ", ?)"
+                                    )
+                                    []
+                        }
+            local custom $ do
+                insert_ (GeneratedPrimary 0 60)
+                withReaderT SqlWriteBackend $ insert_ (GeneratedPrimary 0 61)
+            get (GeneratedPrimaryKey 61) >>= (@== Just (GeneratedPrimary 61 60))
+            get (GeneratedPrimaryKey 62) >>= (@== Just (GeneratedPrimary 62 61))
         it "accepts a generated key prefix without modifying the single-row statement" $ runConnAssert $ do
             _ <- runMigrationSilent generatedPrimaryMigration
             let

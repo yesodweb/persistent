@@ -3,11 +3,11 @@
 # Unreleased
 
 * [#1662](https://github.com/yesodweb/persistent/pull/1662)
-  * Read generated primary-key columns back from PostgreSQL so `insert` and
-    `insertEntity` return the stored key. `insert_` still only needs insert
-    privileges for tables with a generated natural key. Build `RETURNING`
-    before any adapter decorations or statement terminators.
-  * Keep key values in their record positions even when a generated column
+  * Return generated natural keys from `insert` and `insertEntity`.
+    The PostgreSQL adapter uses a plain `INSERT` for `insert_` so
+    it still works with insert-only access. Custom adapters receive the
+    original entity definition and retain control of their SQL.
+  * Keep key values in their record positions when a generated column
     appears before a natural key.
 
 # 2.14.3.1

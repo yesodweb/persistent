@@ -3,12 +3,11 @@
 # Unreleased
 
 * [#1662](https://github.com/yesodweb/persistent/pull/1662)
-    * Decode natural-key fields once and respect `Primary` order when inserting
-      records, loading entities and selecting keys. Project each key before
-      returning the row to avoid retaining unrelated fields. Preserve the
-      adapter’s single-row statement and the field positions supplied by
-      custom insert adapters. Support generated-key inserts without
-      rewriting adapter SQL. Fixes
+    * Respect `Primary` order on inserts, entity reads and key-only reads.
+      Read key columns directly from the row, reducing allocations and
+      avoiding references to unrelated fields in the decoded record.
+      Preserve custom insert statements, generated-column metadata and
+      adapter-supplied keys. Fixes
       [#780](https://github.com/yesodweb/persistent/issues/780).
 
 # 2.18.1.1

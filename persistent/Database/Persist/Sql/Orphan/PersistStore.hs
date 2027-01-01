@@ -31,6 +31,7 @@ import Data.List (nubBy)
 import qualified Data.Map as Map
 import Data.Text (Text, unpack)
 import qualified Data.Text as T
+import qualified Data.Vault.Strict as Vault
 import Data.Void (Void)
 import GHC.Generics (Generic)
 import Web.HttpApiData (FromHttpApiData, ToHttpApiData)
@@ -52,6 +53,7 @@ import Database.Persist.Sql.Util
     , parseEntityValues
     , updatePersistValue
     )
+import Database.Persist.SqlBackend.Internal.InsertSqlResult (plainInsertKey)
 
 withRawQuery
     :: (MonadIO m)
@@ -187,23 +189,6 @@ instance BackendCompatible SqlBackend SqlReadBackend where
 instance BackendCompatible SqlBackend SqlWriteBackend where
     projectBackend = unSqlWriteBackend
 
--- PostgreSQL requests a generated key when the key projection includes a
--- generated field. For insert_ only the projection changes. The record
--- fields still describe the actual columns so generated fields stay out
--- of the INSERT, and the adapter keeps control of the whole statement.
-insertWithoutKey :: SqlBackend -> EntityDef -> [PersistValue] -> InsertSqlResult
-insertWithoutKey conn def = connInsertSql conn writeDef
-  where
-    writeDef = case getEntityId def of
-        EntityIdNaturalKey pk
-            | connRDBMS conn == "postgresql"
-            , any (not . isFieldNotGenerated) (compositeFields pk) ->
-                let
-                    fields = fmap (\f -> f{fieldGenerated = Nothing}) (compositeFields pk)
-                 in
-                    setEntityIdDef (EntityIdNaturalKey pk{compositeFields = fields}) def
-        _ -> def
-
 instance PersistStoreWrite SqlBackend where
     update _ [] = return ()
     update k upds = do
@@ -226,15 +211,18 @@ instance PersistStoreWrite SqlBackend where
     insert_ val = do
         conn <- ask
         let
+            def = entityDef (Just val)
             vals = mkInsertValues val
-        case insertWithoutKey conn (entityDef (Just val)) vals of
-            ISRSingle sql -> do
-                withRawQuery sql vals $ do
-                    pure ()
-            ISRInsertGet sql1 _sql2 -> do
-                rawExecute sql1 vals
-            ISRManyKeys sql _fs -> do
-                rawExecute sql vals
+        case connInsertSql conn def vals of
+            ISRSingle sql
+                | Just _ <- entityPrimary def
+                , Just plain <- Vault.lookup plainInsertKey (connVault conn)
+                , Just statement <- plain def sql ->
+                    rawExecute statement vals
+                -- Some adapters execute only when the first result is pulled.
+                | otherwise -> withRawQuery sql vals $ CL.head >> pure ()
+            ISRInsertGet sql _ -> rawExecute sql vals
+            ISRManyKeys sql _ -> rawExecute sql vals
 
     insert val = do
         conn <- ask
@@ -418,15 +406,7 @@ instance PersistStoreWrite SqlBackend where
                 ]
 instance PersistStoreWrite SqlWriteBackend where
     insert v = withBaseBackend $ insert v
-    insert_ v = withBaseBackend $ do
-        conn <- ask
-        let
-            vals = mkInsertValues v
-        -- A plain INSERT needs no key lookup. Keep pulling the result of
-        -- INSERT ... RETURNING for adapters that execute on the first pull.
-        case insertWithoutKey conn (entityDef (Just v)) vals of
-            ISRManyKeys sql _ -> rawExecute sql vals
-            _ -> insert v >> pure ()
+    insert_ v = withBaseBackend $ insert_ v
     insertMany vs = withBaseBackend $ insertMany vs
     insertMany_ vs = withBaseBackend $ insertMany_ vs
     insertEntityMany vs = withBaseBackend $ insertEntityMany vs

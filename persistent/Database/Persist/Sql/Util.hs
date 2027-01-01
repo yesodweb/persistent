@@ -170,15 +170,8 @@ parseEntityValues
     => EntityDef -> [PersistValue] -> Either Text (Entity record)
 parseEntityValues t vals =
     case entityPrimary t of
-        -- Generated keys use the order of the Primary declaration, which
-        -- can differ from the order of the columns in the record.
-        Just _ | Just mkKey <- keyFromRecordM -> do
-            record <- fromPersistValues vals
-            -- Project now so that keeping just the key can release the row.
-            let
-                key = mkKey record
-            key `seq` pure (Entity key record)
-        -- Handwritten instances may not provide keyFromRecordM.
+        -- Extract key columns directly from the serialized row. A lazy
+        -- projection of the decoded record can retain all its fields.
         Just _ -> case naturalKeyValues t vals of
             Nothing -> Left "parseEntityValues: missing primary key column"
             Just keyvals -> fromPersistValuesComposite' keyvals vals
