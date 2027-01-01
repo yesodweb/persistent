@@ -60,6 +60,7 @@ import qualified Recursive
 import qualified RenameTest
 import qualified ResultErrorSpec
 import qualified SumTypeTest
+import qualified TimestampSpec
 import qualified TransactionLevelTest
 import qualified TreeTest
 import qualified TypeLitFieldDefsTest
@@ -242,4 +243,5 @@ main = do
         PgIntervalTest.specs
         ArrayAggTest.specs
         ResultErrorSpec.spec
+        TimestampSpec.spec
         GeneratedColumnTestSQL.specsWith runConnAssert

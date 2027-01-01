@@ -51,10 +51,12 @@ import qualified Data.IntMap as I
 import Data.Maybe
 import Data.Time
     ( NominalDiffTime
+    , UTCTime
     , localTimeToUTC
     , utc
     )
 import Database.Persist.Postgresql.Internal.Migration
+import qualified Database.Persist.Postgresql.Internal.Timestamp as Timestamp
 import Database.Persist.Sql
 
 -- | Newtype used to avoid orphan instances for @postgresql-simple@ classes.
@@ -148,8 +150,16 @@ builtinGetters =
         , (k PS.varchar, convertPV PersistText)
         , (k PS.date, convertPV PersistDay)
         , (k PS.time, convertPV PersistTimeOfDay)
-        , (k PS.timestamp, convertPV (PersistUTCTime . localTimeToUTC utc))
-        , (k PS.timestamptz, convertPV PersistUTCTime)
+        ,
+            ( k PS.timestamp
+            , timestampGetter (PGFF.typoid PS.timestamp) Timestamp.parseTimestamp $
+                convertPV (PersistUTCTime . localTimeToUTC utc)
+            )
+        ,
+            ( k PS.timestamptz
+            , timestampGetter (PGFF.typoid PS.timestamptz) Timestamp.parseTimestampTZ $
+                convertPV PersistUTCTime
+            )
         , (k PS.interval, convertPV $ toPersistValue @Interval.Interval)
         , (k PS.bit, convertPV PersistInt64)
         , (k PS.varbit, convertPV PersistInt64)
@@ -212,6 +222,20 @@ getGetter oid =
     fromMaybe defaultGetter $ I.lookup (PG.oid2int oid) builtinGetters
   where
     defaultGetter = convertPV (PersistLiteralEscaped . unUnknown)
+
+-- Keep the driver conversion for other formats (including nonzero
+-- offsets), mismatched field types, nulls and errors.
+timestampGetter
+    :: PG.Oid
+    -> (ByteString -> Maybe UTCTime)
+    -> Getter PersistValue
+    -> Getter PersistValue
+timestampGetter oid parse fallback field input
+    | PGFF.typeOid field == oid
+    , Just bytes <- input
+    , Just t <- parse bytes =
+        pure (PersistUTCTime t)
+    | otherwise = fallback field input
 
 unBinary :: PG.Binary a -> a
 unBinary (PG.Binary x) = x
