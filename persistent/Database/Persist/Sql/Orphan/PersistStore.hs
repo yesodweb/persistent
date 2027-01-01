@@ -221,7 +221,15 @@ instance PersistStoreWrite SqlBackend where
     insert val = do
         conn <- ask
         let
-            esql = connInsertSql conn t vals
+            -- A generated natural key is absent from the serialized inputs.
+            -- Use the backend's key-returning bulk statement for one row in
+            -- that case. Leave insert_ on the plain, write-only statement.
+            esql = case connInsertSql conn t vals of
+                ISRManyKeys _ _
+                    | Just insertRows <- connInsertManySql conn
+                    , any (not . isFieldNotGenerated) (getEntityKeyFields t) ->
+                        insertRows t [vals]
+                other -> other
         key <-
             case esql of
                 ISRSingle sql -> withRawQuery sql vals $ do
@@ -406,6 +414,7 @@ instance PersistStoreWrite SqlBackend where
                 ]
 instance PersistStoreWrite SqlWriteBackend where
     insert v = withBaseBackend $ insert v
+    insert_ v = withBaseBackend $ insert_ v
     insertMany vs = withBaseBackend $ insertMany vs
     insertMany_ vs = withBaseBackend $ insertMany_ vs
     insertEntityMany vs = withBaseBackend $ insertEntityMany vs

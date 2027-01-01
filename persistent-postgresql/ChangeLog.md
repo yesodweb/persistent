@@ -4,7 +4,8 @@
 
 * [#1662](https://github.com/yesodweb/persistent/pull/1662)
   * Read generated primary-key columns back from PostgreSQL so `insert` and
-    `insertEntity` return the stored key.
+    `insertEntity` return the stored key. `insert_` still only needs insert
+    privileges for tables with a generated natural key.
 
 # 2.14.3.1
 

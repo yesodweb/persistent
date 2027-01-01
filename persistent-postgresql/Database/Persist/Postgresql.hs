@@ -551,13 +551,11 @@ prepare' conn sql = do
 insertSql' :: EntityDef -> [PersistValue] -> InsertSqlResult
 insertSql' ent vals =
     case getEntityId ent of
-        EntityIdNaturalKey _
-            | all isFieldNotGenerated (getEntityKeyFields ent) ->
-                ISRManyKeys sql vals
-        -- A generated primary key is only known after the INSERT.
-        _ -> ISRSingle (sql <> " RETURNING " <> returning)
+        EntityIdNaturalKey _pdef ->
+            ISRManyKeys sql vals
+        EntityIdField field ->
+            ISRSingle (sql <> " RETURNING " <> escapeF (fieldDB field))
   where
-    returning = Util.commaSeparated $ NEL.toList $ Util.dbIdColumnsEsc escapeF ent
     (fieldNames, placeholders) = unzip (Util.mkInsertPlaceholders ent escapeF)
     sql =
         T.concat

@@ -21,6 +21,7 @@ import Data.Fixed
 import Data.IntMap (IntMap)
 import qualified Data.Text as T
 import Data.Time
+import Database.Persist.SqlBackend.Internal (SqlBackendHooks (..))
 import Test.QuickCheck
 
 import qualified ArrayAggTest
@@ -95,7 +96,7 @@ share
     [mkPersist sqlSettings, mkMigrate "generatedPrimaryMigration"]
     [persistLowerCase|
 GeneratedPrimary
-    computed Int generated=source
+    computed Int generated="source + 1"
     source Int
     Primary computed
     deriving Eq Show
@@ -240,11 +241,20 @@ main = do
         TreeTest.specsWith runConnAssert
         PersistUniqueTest.specsWith runConnAssert
         PrimaryTest.specsWith runConnAssert
-        it "returns the generated natural key instead of the supplied placeholder" $ runConnAssert $ do
+        it "does not request the generated key for insert_" $ runConnAssert $ do
             _ <- runMigrationSilent generatedPrimaryMigration
-            insert_ (GeneratedPrimary 0 0)
-            row <- insertEntity (GeneratedPrimary 0 42)
-            row @== Entity (GeneratedPrimaryKey 42) (GeneratedPrimary 42 42)
+            let
+                insertOnly = SqlBackendHooks $ \_ sql stmt -> do
+                    assertBool (T.unpack sql) $ not $ T.pack "RETURNING" `T.isInfixOf` T.toUpper sql
+                    pure stmt
+            local (setConnHooks insertOnly) $ do
+                insert_ (GeneratedPrimary 0 1)
+                withReaderT SqlWriteBackend $ insert_ (GeneratedPrimary 0 2)
+        it "returns the generated natural key even when the input matches another key" $ runConnAssert $ do
+            _ <- runMigrationSilent generatedPrimaryMigration
+            insert_ (GeneratedPrimary 0 40)
+            row <- insertEntity (GeneratedPrimary 41 41)
+            row @== Entity (GeneratedPrimaryKey 42) (GeneratedPrimary 42 41)
         CustomPersistFieldTest.specsWith runConnAssert
         CustomPrimaryKeyReferenceTest.specsWith runConnAssert
         MigrationColumnLengthTest.specsWith runConnAssert
