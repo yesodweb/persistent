@@ -57,21 +57,27 @@ spec = describe "Sql.Raw" $ do
                 escapePostgresqlPlaceholders
                 (sql <> " AND name = '?'")
                 (sql <> " AND name = '??'")
-        it "keeps a long bind list together when a trace comment needs escaping" $ do
-            let
-                binds = T.intercalate "," (replicate 10000 "?")
-                prefix = "SELECT 1 WHERE id IN (" <> binds <> ") /* route=/items"
-            checkAllocation
-                192
-                escapePostgresqlPlaceholders
-                (prefix <> "?limit=10 */")
-                (prefix <> "??limit=10 */")
+        it "keeps long IN lists together when a trace comment needs escaping" $
+            checkTracedBinds "SELECT 1 WHERE id IN (" "?" ")"
+        it "keeps VALUES rows together when a trace comment needs escaping" $
+            checkTracedBinds "INSERT INTO t(a,b) VALUES " "(?,?)" " RETURNING id"
         it "expands entity selections before statement caching" $
             checkAllocation
                 80
                 (substituteEntityPlaceholders ["items.id"])
                 ("SELECT ??, " <> cols)
                 ("SELECT items.id, " <> cols)
+
+checkTracedBinds :: T.Text -> T.Text -> T.Text -> Expectation
+checkTracedBinds sqlStart item sqlEnd = do
+    let
+        binds = T.intercalate "," (replicate 10000 item)
+        prefix = sqlStart <> binds <> sqlEnd <> " /* route=/items"
+    checkAllocation
+        192
+        escapePostgresqlPlaceholders
+        (prefix <> "?limit=10 */")
+        (prefix <> "??limit=10 */")
 
 -- CI disables optimization. Allow for the Text fold and, when escaping
 -- quoted marks, the additional cost of Text.break in these builds.

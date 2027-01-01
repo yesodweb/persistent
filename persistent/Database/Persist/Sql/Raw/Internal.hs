@@ -10,7 +10,7 @@ module Database.Persist.Sql.Raw.Internal
 import Control.Applicative ((<|>))
 import Control.Monad (void)
 import qualified Data.Attoparsec.Text as A
-import Data.Char (isAlphaNum, isSpace)
+import Data.Char (isAlphaNum)
 import Data.Text (Text)
 import qualified Data.Text as T
 
@@ -67,8 +67,8 @@ plainQuestionMarks sql = case T.foldl' check Outside sql of
     check state '?' | not (plain state) = NeedsSplit
     check state c = advance state c
 
--- If a question mark needs escaping, split only at runs of question
--- marks. Both callers leave all other characters unchanged.
+-- If a question mark needs escaping, keep plain punctuation together
+-- and isolate the quoted runs of question marks.
 questionMarkFragments :: Text -> [Fragment]
 questionMarkFragments sql = go Outside [] sql
   where
@@ -82,13 +82,10 @@ questionMarkFragments sql = go Outside [] sql
       where
         (before, rest) = T.break (== '?') input
         here = T.foldl' advance state before
-        -- Commas and whitespace between plain binds cannot start a quote
-        -- or comment. Keep an entire IN list in one fragment.
-        (marks, after) = T.span (if plain here then isBindListChar else (== '?')) rest
+        -- A plain marker is part of a run of punctuation. Keep the
+        -- whole run together, including IN lists and VALUES rows.
+        (marks, after) = T.span (if plain here then isPunctuation else (== '?')) rest
         token = if plain here then Plain marks else Quoted marks
-    isBindListChar '?' = True
-    isBindListChar ',' = True
-    isBindListChar c = isSpace c
 
 -- A dash or slash followed by a question mark cannot start a comment.
 plain :: ScanState -> Bool
@@ -148,6 +145,25 @@ advance = step
     step BlockSlash _ = BlockComment
     step state _ = state
 
+-- Keep identifiers together so the last letter of a word cannot
+-- introduce an E'...' string, or a '$' inside it start a dollar quote.
+isIdentifier :: Char -> Bool
+isIdentifier c = isAlphaNum c || c == '_' || c == '$'
+
+isPunctuation :: Char -> Bool
+isPunctuation c = case c of
+    '\'' -> False
+    '"' -> False
+    '`' -> False
+    '-' -> False
+    '/' -> False
+    -- Most characters in bind lists need no identifier check.
+    '?' -> True
+    ',' -> True
+    '(' -> True
+    ')' -> True
+    _ -> not (isIdentifier c)
+
 -- Keep both passes on the same quote boundaries. In particular, a quote in
 -- a comment or an identifier must not hide the next real placeholder.
 fragments :: Text -> [Fragment]
@@ -161,10 +177,6 @@ fragments sql =
             <|> Plain <$> A.takeWhile1 isIdentifier
             <|> Plain <$> A.takeWhile1 isPunctuation
             <|> Plain . T.singleton <$> A.anyChar
-    -- Keep identifiers together so the last letter of a word cannot
-    -- introduce an E'...' string, or a '$' inside it start a dollar quote.
-    isIdentifier c = isAlphaNum c || c == '_' || c == '$'
-    isPunctuation c = not (isIdentifier c || c `elem` ("'\"`-/" :: String))
 
     quoted =
         A.string "--" *> A.skipWhile (not . A.isEndOfLine)
