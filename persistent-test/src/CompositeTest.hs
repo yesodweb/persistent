@@ -51,12 +51,20 @@ share
     baz String Maybe
     Primary foo bar
     deriving Eq Show
+
+  ReversedPrimary
+    a Int
+    label String
+    b Int
+    Primary b a
+    deriving Eq Show
 |]
 
 cleanDB
     :: (PersistQuery backend, PersistEntityBackend TestChild ~ backend, MonadIO m)
     => ReaderT backend m ()
 cleanDB = do
+    deleteWhere ([] :: [Filter ReversedPrimary])
     deleteWhere ([] :: [Filter TestChild])
     deleteWhere ([] :: [Filter TestParent])
     deleteWhere ([] :: [Filter CitizenAddress])
@@ -78,6 +86,21 @@ specsWith runDb = describe "composite" $
             c1 = TestChild "a1" "b1" 11 "c1"
         let
             c1' = TestChild "a1" "b1" 11 "c1'"
+
+        it "returns the inserted row even when its reversed key also exists" $ runDb $ do
+            let
+                fresh = ReversedPrimary 10 "new" 20
+            insert_ (ReversedPrimary 20 "existing" 10)
+            row <- insertEntity fresh
+            row @== Entity (ReversedPrimaryKey 20 10) fresh
+        it "selects non-adjacent key columns in Primary order" $ runDb $ do
+            let
+                rows = [ReversedPrimary 1 "first" 2, ReversedPrimary 3 "second" 4]
+                expected = [ReversedPrimaryKey 2 1, ReversedPrimaryKey 4 3]
+            keys <- insertMany rows
+            keys @== expected
+            selected <- selectKeysList [ReversedPrimaryA <. 10] [Asc ReversedPrimaryA]
+            selected @== expected
 
         it "insertWithKey" $ runDb $ do
             kp1 <- insert p1

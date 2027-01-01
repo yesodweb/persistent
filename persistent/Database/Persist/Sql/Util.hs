@@ -52,6 +52,7 @@ import Database.Persist
     , toPersistValue
     )
 
+import Database.Persist.Sql.Internal (naturalKeyValues)
 import Database.Persist.SqlBackend.Internal (SqlBackend (..))
 
 keyAndEntityColumnNames :: EntityDef -> SqlBackend -> NonEmpty Text
@@ -169,14 +170,11 @@ parseEntityValues
     => EntityDef -> [PersistValue] -> Either Text (Entity record)
 parseEntityValues t vals =
     case entityPrimary t of
-        Just pdef ->
-            let
-                pks = fmap fieldHaskell $ compositeFields pdef
-                keyvals =
-                    map snd . filter ((`elem` pks) . fst) $
-                        zip (map fieldHaskell $ getEntityFields t) vals
-             in
-                fromPersistValuesComposite' keyvals vals
+        -- Extract key columns directly from the serialized row. A lazy
+        -- projection of the decoded record can retain all its fields.
+        Just _ -> case naturalKeyValues t vals of
+            Nothing -> Left "parseEntityValues: missing primary key column"
+            Just keyvals -> fromPersistValuesComposite' keyvals vals
         Nothing -> fromPersistValues' vals
   where
     fromPersistValues' (kpv : xs) =

@@ -47,6 +47,10 @@ specsWith runDb = describe "primary key reference" $ do
         key <- insert $ Foo "name"
         keyFromRaw <- rawSql "SELECT name FROM foo LIMIT 1" []
         [key] @== keyFromRaw
+    it "returns the key as serialized by PersistField" $ runDb $ do
+        -- Packing a String into Text replaces an unpaired surrogate.
+        key <- insert (Foo "\xD800")
+        key @== FooKey "\xFFFD"
     describe "keyFromRecordM" $ do
         it "works on singleton case" $ do
             let

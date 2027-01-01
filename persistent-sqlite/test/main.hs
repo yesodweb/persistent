@@ -56,7 +56,7 @@ import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Reader (MonadReader)
 import Control.Monad.Trans.Resource (MonadResource)
 import qualified Data.ByteString as BS
-import Data.Conduit (runConduit, (.|))
+import Data.Conduit (runConduit, yield, (.|))
 import qualified Data.Conduit.List as CL
 import Data.Fixed
 import Data.IntMap (IntMap)
@@ -69,6 +69,11 @@ import System.IO (hClose)
 import System.IO.Temp (withSystemTempFile)
 import Test.QuickCheck.Arbitrary (Arbitrary, arbitrary)
 
+import Database.Persist.Sql.Types.Internal
+    ( SqlBackend (connInsertSql)
+    , SqlBackendHooks (..)
+    )
+import Database.Persist.SqlBackend (setConnHooks)
 import Database.Persist.Sqlite
 import qualified Database.Sqlite as Sqlite
 import PersistentTestModels
@@ -110,6 +115,12 @@ SimpleReference
     simpleCompositeId SimpleId
     text Text
     deriving Show Eq
+
+GeneratedFirst
+    computed Int generated="identifier + 50"
+    identifier Int
+    payload Double Maybe
+    Primary identifier
 |]
 
 share
@@ -257,6 +268,66 @@ main = do
         MigrationTest.specsWith db
         LongIdentifierTest.specsWith db
         GeneratedColumnTestSQL.specsWith db
+
+        it "executes insert_ even when a backend steps the statement on demand" $ asIO $ runSqlite ":memory:" $ do
+            void $ runMigrationSilent idSetup
+            let
+                -- Simulate INSERT ... RETURNING without requiring SQLite 3.35.
+                onPull = SqlBackendHooks $ \_ _ stmt ->
+                    pure
+                        stmt
+                            { stmtQuery = \vals -> pure $ do
+                                void $ liftIO $ stmtExecute stmt vals
+                                yield [PersistInt64 1]
+                            }
+                returning backend =
+                    setConnHooks
+                        onPull
+                        backend
+                            { connInsertSql = \_ _ -> ISRSingle "INSERT INTO simple(text) VALUES (?)"
+                            }
+            local returning $ withReaderT SqlWriteBackend $ insert_ (Simple "inserted")
+            rows <- count ([] :: [Filter Simple])
+            rows @== 1
+
+        it "reads keys from full rows, record prefixes and insert inputs" $ asIO $ runSqlite ":memory:" $ do
+            void $ runMigrationSilent idSetup
+            let
+                supplied fields backend =
+                    backend
+                        { connInsertSql = \_ _ ->
+                            ISRManyKeys
+                                "INSERT INTO generated_first(identifier,payload) VALUES (?,?)"
+                                fields
+                        }
+            key <-
+                local (supplied [PersistInt64 71, PersistInt64 21, PersistDouble 9]) $
+                    insert (GeneratedFirst 71 21 (Just 9))
+            key @== GeneratedFirstKey 21
+            key2 <- insert (GeneratedFirst 72 22 (Just 9))
+            key2 @== GeneratedFirstKey 22
+            -- Both this prefix and the normal insert inputs have two fields.
+            key3 <-
+                local (supplied [PersistInt64 73, PersistInt64 23]) $
+                    insert (GeneratedFirst 73 23 (Just 9))
+            key3 @== GeneratedFirstKey 23
+            -- A NaN in an unrelated column must not change the layout.
+            key4 <- insert (GeneratedFirst 74 24 (Just (0 / 0)))
+            key4 @== GeneratedFirstKey 24
+            -- Here the returned prefix [59, 9] is identical to the binds.
+            -- The adapter binds payload first, so the stored key is 9.
+            let
+                reordered backend =
+                    backend
+                        { connInsertSql = \_ xs ->
+                            ISRManyKeys
+                                "INSERT INTO generated_first(payload,identifier) VALUES (?,?)"
+                                xs
+                        }
+            key5 <- local reordered $ insert (GeneratedFirst 59 59 (Just 9))
+            key5 @== GeneratedFirstKey 9
+            stored <- get key5
+            fmap generatedFirstComputed stored @== Just 59
 
         it "issue #328" $ asIO $ runSqliteInfo (mkSqliteConnectionInfo ":memory:") $ do
             void $ runMigrationSilent migrateAll

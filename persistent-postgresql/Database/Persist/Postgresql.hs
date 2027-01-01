@@ -126,6 +126,9 @@ import Database.Persist.Sql
 import Database.Persist.Sql.Raw.Internal (escapePostgresqlPlaceholders)
 import qualified Database.Persist.Sql.Util as Util
 import Database.Persist.SqlBackend
+import Database.Persist.SqlBackend.Internal.InsertSqlResult
+    ( generatedKeyRequested
+    )
 import System.IO.Unsafe (unsafePerformIO)
 
 -- | A @libpq@ connection string.  A simple example of connection
@@ -551,17 +554,32 @@ prepare' conn sql = do
 insertSql' :: EntityDef -> [PersistValue] -> InsertSqlResult
 insertSql' ent vals =
     case getEntityId ent of
-        EntityIdNaturalKey _pdef ->
-            ISRManyKeys sql vals
+        EntityIdNaturalKey pk
+            | any (not . isFieldNotGenerated) (compositeFields pk)
+            , generatedKeyRequested ent ->
+                -- insert_ must not require SELECT on a generated key.
+                ISRSingle
+                    ( sql
+                        <> " RETURNING "
+                        <> Util.commaSeparated (NEL.toList $ Util.dbIdColumnsEsc escapeF ent)
+                    )
+            | otherwise ->
+                ISRManyKeys sql (recordValues (getEntityFields ent) vals)
         EntityIdField field ->
             ISRSingle (sql <> " RETURNING " <> escapeF (fieldDB field))
   where
+    -- ISRManyKeys is in record order. Only the actual binds omit generated columns.
+    recordValues (field : fields) xs
+        | Just _ <- fieldGenerated field = PersistNull : recordValues fields xs
+    recordValues (_ : fields) (x : xs) = x : recordValues fields xs
+    recordValues _ xs = xs
+
     (fieldNames, placeholders) = unzip (Util.mkInsertPlaceholders ent escapeF)
     sql =
         T.concat
             [ "INSERT INTO "
             , escapeE $ getEntityDBName ent
-            , if null (getEntityFields ent)
+            , if null fieldNames
                 then " DEFAULT VALUES"
                 else
                     T.concat

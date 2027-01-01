@@ -18,7 +18,7 @@ module Database.Persist.Sql.Orphan.PersistStore
 
 import Control.Exception (throwIO)
 import Control.Monad.IO.Class
-import Control.Monad.Trans.Reader (ReaderT, ask)
+import Control.Monad.Trans.Reader (ReaderT, ask, local)
 import Data.Acquire (with)
 import qualified Data.Aeson as A
 import Data.ByteString.Char8 (readInteger)
@@ -26,10 +26,10 @@ import Data.Conduit (ConduitM, runConduit, (.|))
 import qualified Data.Conduit.List as CL
 import qualified Data.Foldable as Foldable
 import Data.Function (on)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
-import Data.List (find, nubBy)
+import Data.List (nubBy)
 import qualified Data.Map as Map
-import Data.Maybe (isJust)
 import Data.Text (Text, unpack)
 import qualified Data.Text as T
 import Data.Void (Void)
@@ -40,6 +40,7 @@ import Web.PathPieces (PathPiece)
 import Database.Persist
 import Database.Persist.Class ()
 import Database.Persist.Sql.Class (PersistFieldSql)
+import Database.Persist.Sql.Internal (naturalKeyValues)
 import Database.Persist.Sql.Raw
 import Database.Persist.Sql.Types
 import Database.Persist.Sql.Types.Internal
@@ -51,6 +52,9 @@ import Database.Persist.Sql.Util
     , mkUpdateText
     , parseEntityValues
     , updatePersistValue
+    )
+import Database.Persist.SqlBackend.Internal.InsertSqlResult
+    ( requestGeneratedKey
     )
 
 withRawQuery
@@ -187,6 +191,53 @@ instance BackendCompatible SqlBackend SqlReadBackend where
 instance BackendCompatible SqlBackend SqlWriteBackend where
     projectBackend = unSqlWriteBackend
 
+hasGeneratedNaturalKey :: EntityDef -> Bool
+hasGeneratedNaturalKey def =
+    case entityPrimary def of
+        Just pk -> any (not . isFieldNotGenerated) (compositeFields pk)
+        Nothing -> False
+
+-- An eager statement runs when acquired. A hook can delay acquisition
+-- until its source is pulled, or pull a deferred source during acquisition.
+-- Observe acquisition within this one call, leaving the source and its
+-- cleanup intact. No state is shared across statements or connections.
+discardQueryRows
+    :: (MonadIO m) => Text -> [PersistValue] -> ReaderT SqlBackend m ()
+discardQueryRows sql vals = do
+    acquired <- liftIO $ newIORef False
+    let
+        observe conn =
+            conn
+                { connHooks = SqlBackendHooks $ \_ query stmt ->
+                    hookGetStatement (connHooks conn) conn query $
+                        stmt
+                            { stmtQuery = \vs -> do
+                                source <- stmtQuery stmt vs
+                                liftIO $ writeIORef acquired True
+                                pure source
+                            }
+                }
+    local observe $ withRawQuery sql vals $ do
+        opened <- liftIO $ readIORef acquired
+        if opened then pure () else () <$ CL.head
+
+insertWithoutKey
+    :: (MonadIO m, PersistEntity record)
+    => (Text -> [PersistValue] -> ReaderT SqlBackend m ())
+    -> record
+    -> ReaderT SqlBackend m ()
+insertWithoutKey runReturning val = do
+    conn <- ask
+    let
+        def = entityDef (Just val)
+        vals = mkInsertValues val
+    case connInsertSql conn def vals of
+        ISRSingle sql
+            | hasGeneratedNaturalKey def -> runReturning sql vals
+            | otherwise -> withRawQuery sql vals (pure ())
+        ISRInsertGet sql _ -> rawExecute sql vals
+        ISRManyKeys sql _ -> rawExecute sql vals
+
 instance PersistStoreWrite SqlBackend where
     update _ [] = return ()
     update k upds = do
@@ -206,25 +257,12 @@ instance PersistStoreWrite SqlBackend where
         rawExecute sql $
             map updatePersistValue upds `mappend` keyToValues k
 
-    insert_ val = do
-        conn <- ask
-        let
-            vals = mkInsertValues val
-        case connInsertSql conn (entityDef (Just val)) vals of
-            ISRSingle sql -> do
-                withRawQuery sql vals $ do
-                    pure ()
-            ISRInsertGet sql1 _sql2 -> do
-                rawExecute sql1 vals
-            ISRManyKeys sql _fs -> do
-                rawExecute sql vals
+    insert_ = insertWithoutKey discardQueryRows
 
     insert val = do
         conn <- ask
-        let
-            esql = connInsertSql conn t vals
         key <-
-            case esql of
+            case insertPlan conn of
                 ISRSingle sql -> withRawQuery sql vals $ do
                     x <- CL.head
                     case x of
@@ -273,21 +311,15 @@ instance PersistStoreWrite SqlBackend where
                             Right k -> return k
                             Left err -> throw $ "ISRInsertGet: keyFromValues failed: " `mappend` err
                 ISRManyKeys sql fs -> do
-                    rawExecute sql vals
-                    case entityPrimary t of
-                        Nothing ->
-                            error $ "ISRManyKeys is used when Primary is defined " ++ show sql
-                        Just pdef ->
-                            let
-                                pks = Foldable.toList $ fmap fieldHaskell $ compositeFields pdef
-                                keyvals =
-                                    map snd $
-                                        filter (\(a, _) -> let ret = isJust (find (== a) pks) in ret) $
-                                            zip (map fieldHaskell $ getEntityFields t) fs
-                             in
-                                case keyFromValues keyvals of
-                                    Right k -> return k
-                                    Left e -> error $ "ISRManyKeys: unexpected keyvals result: " `mappend` unpack e
+                    -- Decode the serialized values in declared key order so
+                    -- field conversions are reflected in the returned key.
+                    case naturalKeyValues t fs of
+                        Nothing -> error "ISRManyKeys: missing primary key column"
+                        Just keyvals -> do
+                            rawExecute sql vals
+                            case keyFromValues keyvals of
+                                Right k -> return k
+                                Left e -> error $ "ISRManyKeys: unexpected keyvals result: " `mappend` unpack e
 
         return key
       where
@@ -295,6 +327,17 @@ instance PersistStoreWrite SqlBackend where
         tshow = T.pack . show
         throw = liftIO . throwIO . userError . T.unpack
         t = entityDef $ Just val
+        -- First consult the adapter with the original definition. A supplied
+        -- key or a custom returning statement is already a complete plan.
+        -- Only retry when the adapter explicitly leaves a generated key null.
+        insertPlan conn =
+            case connInsertSql conn t vals of
+                ISRManyKeys _ fields
+                    | hasGeneratedNaturalKey t
+                    , Just keys <- naturalKeyValues t fields
+                    , any (== PersistNull) keys ->
+                        connInsertSql conn (requestGeneratedKey t) vals
+                plan -> plan
         vals = mkInsertValues val
 
     insertMany [] = return []
@@ -409,6 +452,12 @@ instance PersistStoreWrite SqlBackend where
                 ]
 instance PersistStoreWrite SqlWriteBackend where
     insert v = withBaseBackend $ insert v
+
+    insert_ v =
+        withBaseBackend $
+            if hasGeneratedNaturalKey (entityDef $ Just v)
+                then insertWithoutKey (\sql vals -> withRawQuery sql vals (() <$ CL.head)) v
+                else insert v >> pure ()
     insertMany vs = withBaseBackend $ insertMany vs
     insertMany_ vs = withBaseBackend $ insertMany_ vs
     insertEntityMany vs = withBaseBackend $ insertEntityMany vs

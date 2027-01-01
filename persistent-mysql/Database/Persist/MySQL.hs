@@ -189,10 +189,16 @@ insertSql' :: EntityDef -> [PersistValue] -> InsertSqlResult
 insertSql' ent vals =
     case getEntityId ent of
         EntityIdNaturalKey _ ->
-            ISRManyKeys sql vals
+            ISRManyKeys sql (recordValues (getEntityFields ent) vals)
         EntityIdField _ ->
             ISRInsertGet sql "SELECT LAST_INSERT_ID()"
   where
+    -- ISRManyKeys is in record order. Only the actual binds omit generated columns.
+    recordValues (field : fields) xs
+        | Just _ <- fieldGenerated field = PersistNull : recordValues fields xs
+    recordValues (_ : fields) (x : xs) = x : recordValues fields xs
+    recordValues _ xs = xs
+
     (fieldNames, placeholders) = unzip (Util.mkInsertPlaceholders ent escapeFT)
     sql =
         T.concat
