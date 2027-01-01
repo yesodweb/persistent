@@ -5,8 +5,8 @@
 * [#1662](https://github.com/yesodweb/persistent/pull/1662)
     * Decode natural-key fields once and respect `Primary` order when inserting
       records, loading entities and selecting keys. Project each key before
-      returning the row to avoid retaining unrelated fields. Use the backend’s bulk
-      insert to retrieve generated natural keys when available. Fixes
+      returning the row to avoid retaining unrelated fields. Preserve the
+      adapter’s single-row statement for generated natural keys. Fixes
       [#780](https://github.com/yesodweb/persistent/issues/780).
 
 # 2.18.1.1

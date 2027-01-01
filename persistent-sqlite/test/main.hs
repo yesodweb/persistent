@@ -56,7 +56,7 @@ import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Reader (MonadReader)
 import Control.Monad.Trans.Resource (MonadResource)
 import qualified Data.ByteString as BS
-import Data.Conduit (runConduit, (.|))
+import Data.Conduit (runConduit, yield, (.|))
 import qualified Data.Conduit.List as CL
 import Data.Fixed
 import Data.IntMap (IntMap)
@@ -72,7 +72,10 @@ import Test.QuickCheck.Arbitrary (Arbitrary, arbitrary)
 import Database.Persist.Sql.Types.Internal
     ( InsertSqlResult (..)
     , SqlBackend (connInsertSql)
+    , SqlBackendHooks (..)
+    , Statement (..)
     )
+import Database.Persist.SqlBackend (setConnHooks)
 import Database.Persist.Sqlite
 import qualified Database.Sqlite as Sqlite
 import PersistentTestModels
@@ -270,10 +273,20 @@ main = do
         it "executes insert_ even when a backend steps the statement on demand" $ asIO $ runSqlite ":memory:" $ do
             void $ runMigrationSilent idSetup
             let
+                -- Simulate INSERT ... RETURNING without requiring SQLite 3.35.
+                onPull = SqlBackendHooks $ \_ _ stmt ->
+                    pure
+                        stmt
+                            { stmtQuery = \vals -> pure $ do
+                                void $ liftIO $ stmtExecute stmt vals
+                                yield [PersistInt64 1]
+                            }
                 returning backend =
-                    backend
-                        { connInsertSql = \_ _ -> ISRSingle "INSERT INTO simple(text) VALUES (?) RETURNING id"
-                        }
+                    setConnHooks
+                        onPull
+                        backend
+                            { connInsertSql = \_ _ -> ISRSingle "INSERT INTO simple(text) VALUES (?)"
+                            }
             local returning $ withReaderT SqlWriteBackend $ insert_ (Simple "inserted")
             rows <- count ([] :: [Filter Simple])
             rows @== 1

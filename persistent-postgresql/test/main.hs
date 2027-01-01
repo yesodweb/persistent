@@ -21,7 +21,11 @@ import Data.Fixed
 import Data.IntMap (IntMap)
 import qualified Data.Text as T
 import Data.Time
-import Database.Persist.SqlBackend.Internal (SqlBackendHooks (..))
+import Database.Persist.Sql.Types.Internal
+    ( InsertSqlResult (..)
+    , SqlBackend (connInsertManySql, connInsertSql)
+    , SqlBackendHooks (..)
+    )
 import Test.QuickCheck
 
 import qualified ArrayAggTest
@@ -250,6 +254,20 @@ main = do
             local (setConnHooks insertOnly) $ do
                 insert_ (GeneratedPrimary 0 1)
                 withReaderT SqlWriteBackend $ insert_ (GeneratedPrimary 0 2)
+        it "keeps the single-row statement when an adapter supplies a generated key" $ runConnAssert $ do
+            _ <- runMigrationSilent generatedPrimaryMigration
+            let
+                routed conn =
+                    conn
+                        { connInsertSql = \_ inputs ->
+                            ISRManyKeys
+                                "INSERT INTO generated_primary(source) VALUES (?)"
+                                (PersistInt64 51 : inputs)
+                        , connInsertManySql = Just $ \_ _ -> error "unexpected bulk insert"
+                        }
+            key <- local routed $ insert (GeneratedPrimary 0 50)
+            key @== GeneratedPrimaryKey 51
+            get key >>= (@== Just (GeneratedPrimary 51 50))
         it "returns the generated natural key even when the input matches another key" $ runConnAssert $ do
             _ <- runMigrationSilent generatedPrimaryMigration
             insert_ (GeneratedPrimary 0 40)
