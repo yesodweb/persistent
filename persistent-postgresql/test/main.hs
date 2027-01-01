@@ -21,11 +21,7 @@ import Data.Fixed
 import Data.IntMap (IntMap)
 import qualified Data.Text as T
 import Data.Time
-import Database.Persist.Sql.Types.Internal
-    ( InsertSqlResult (..)
-    , SqlBackend (connInsertManySql, connInsertSql)
-    , SqlBackendHooks (..)
-    )
+import qualified Database.Persist.Sql.Types.Internal as Sql
 import Test.QuickCheck
 
 import qualified ArrayAggTest
@@ -248,7 +244,7 @@ main = do
         it "does not request the generated key for insert_" $ runConnAssert $ do
             _ <- runMigrationSilent generatedPrimaryMigration
             let
-                insertOnly = SqlBackendHooks $ \_ sql stmt -> do
+                insertOnly = Sql.SqlBackendHooks $ \_ sql stmt -> do
                     assertBool (T.unpack sql) $ not $ T.pack "RETURNING" `T.isInfixOf` T.toUpper sql
                     pure stmt
             local (setConnHooks insertOnly) $ do
@@ -259,11 +255,11 @@ main = do
             let
                 routed conn =
                     conn
-                        { connInsertSql = \_ inputs ->
-                            ISRManyKeys
-                                "INSERT INTO generated_primary(source) VALUES (?)"
+                        { Sql.connInsertSql = \_ inputs ->
+                            Sql.ISRManyKeys
+                                (T.pack "INSERT INTO generated_primary(source) VALUES (?)")
                                 (PersistInt64 51 : inputs)
-                        , connInsertManySql = Just $ \_ _ -> error "unexpected bulk insert"
+                        , Sql.connInsertManySql = Just $ \_ _ -> error "unexpected bulk insert"
                         }
             key <- local routed $ insert (GeneratedPrimary 0 50)
             key @== GeneratedPrimaryKey 51
