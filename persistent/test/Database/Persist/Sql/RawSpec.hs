@@ -79,6 +79,10 @@ spec = describe "Sql.Raw" $ do
                         <> T.replicate 1000 ("/items" <> mark <> "page=1 ")
                         <> " */"
             checkAllocation 192 escapePostgresqlPlaceholders (query "?") (query "??")
+        it "avoids rescanning a large dollar quote before falling back" $ do
+            let
+                sql = "SELECT $payload$" <> T.replicate 16384 "x" <> "$payload$, ?"
+            checkAllocation 192 escapePostgresqlPlaceholders sql sql
         it "keeps long IN lists together when a trace comment needs escaping" $
             checkTracedBinds "SELECT 1 WHERE id IN (" "?" ")"
         it "keeps VALUES rows together when a trace comment needs escaping" $

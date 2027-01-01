@@ -11,6 +11,7 @@ import Control.Applicative ((<|>))
 import Control.Monad (void)
 import qualified Data.Attoparsec.Text as A
 import Data.Char (isAlphaNum)
+import Data.Maybe (fromMaybe)
 import Data.Text (Text)
 import qualified Data.Text as T
 
@@ -20,9 +21,7 @@ substituteEntityPlaceholders :: [Text] -> Text -> Text
 substituteEntityPlaceholders [] sql = sql
 substituteEntityPlaceholders columns sql = T.concat $ go columns parts
   where
-    parts
-        | plainQuestionMarks sql = [Plain sql]
-        | otherwise = questionMarkFragments sql
+    parts = fromMaybe [Plain sql] (specialFragments sql)
 
     go [] rest = map contents rest
     go remaining [] =
@@ -41,8 +40,8 @@ substituteEntityPlaceholders columns sql = T.concat $ go columns parts
 escapePostgresqlPlaceholders :: Text -> Text
 escapePostgresqlPlaceholders sql
     | not (T.any (== '?') sql) = sql
-    | plainQuestionMarks sql = sql
-    | otherwise = T.concat $ map escape (questionMarkFragments sql)
+    | Just parts <- specialFragments sql = T.concat $ map escape parts
+    | otherwise = sql
   where
     -- Leave existing driver escapes intact. Only a lone question mark
     -- needs to be doubled, including at the end of an odd-length run.
@@ -59,11 +58,16 @@ contents (Quoted s) = s
 
 -- Most queries have no question marks inside quotes or comments. The
 -- strict fold uses only a fixed set of states, even for wide SELECTs.
-plainQuestionMarks :: Text -> Bool
-plainQuestionMarks sql = case T.foldl' check Outside sql of
-    NeedsSplit -> False
-    _ -> True
+-- If a marker follows ambiguous syntax, go straight to the parser.
+-- Rescanning for quote boundaries would traverse large dollar quotes twice.
+specialFragments :: Text -> Maybe [Fragment]
+specialFragments sql = case T.foldl' check Outside sql of
+    NeedsSplit -> Just (questionMarkFragments sql)
+    NeedsParser -> Just (fragments sql)
+    _ -> Nothing
   where
+    check Unknown '?' = NeedsParser
+    check NeedsParser '?' = NeedsParser
     check state '?' | not (plain state) = NeedsSplit
     check state c = advance state c
 
@@ -119,6 +123,7 @@ data ScanState
     | Star
     | Unknown
     | NeedsSplit
+    | NeedsParser
 
 {-# INLINE advance #-}
 advance :: ScanState -> Char -> ScanState
