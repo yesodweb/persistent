@@ -1,5 +1,13 @@
 # Changelog for persistent-postgresql
 
+# 2.14.3.2 (unreleased)
+
+* [#1659](https://github.com/yesodweb/persistent/pull/1659)
+  * Use the [placeholder allocation fix](https://github.com/yesodweb/persistent/issues/1658)
+    in `persistent-2.18.1.2`. Share the original SQL with the cache key on
+    first use, even for trace comments containing question marks. Cache the
+    encoded template on the second use.
+
 # 2.14.3.1
 
 * [#1375](https://github.com/yesodweb/persistent/pull/1375)

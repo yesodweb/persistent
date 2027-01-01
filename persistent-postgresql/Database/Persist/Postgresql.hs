@@ -538,15 +538,37 @@ createBackend logFunc serverVersion smap conn =
 
 prepare' :: PG.Connection -> Text -> IO Statement
 prepare' conn sql = do
-    let
-        query = PG.Query (T.encodeUtf8 $ escapePostgresqlPlaceholders sql)
+    ref <- newIORef $ FreshSql sql
     return
         Statement
             { stmtFinalize = return ()
             , stmtReset = return ()
-            , stmtExecute = execute' conn query
-            , stmtQuery = withStmt' conn query
+            , stmtExecute = \vals -> preparedQuery ref >>= \query -> execute' conn query vals
+            , stmtQuery = \vals -> liftIO (preparedQuery ref) >>= \query -> withStmt' conn query vals
             }
+
+-- Store the original cache key through the first use. A question mark in
+-- a trace comment can otherwise keep an entire second Text alive. Repeat
+-- escaping on the second use and cache the encoded template from then on.
+data PreparedSql = FreshSql Text | UsedOnce Text | Encoded PG.Query
+
+preparedQuery :: IORef PreparedSql -> IO PG.Query
+preparedQuery ref = do
+    cached <- readIORef ref
+    case cached of
+        -- Encoded is terminal. Recheck any earlier state atomically so
+        -- a late first use cannot overwrite a cached template.
+        Encoded query -> pure query
+        _ -> atomicModifyIORef' ref advance
+  where
+    advance (FreshSql sql) = (UsedOnce sql, encodeQuery sql)
+    advance (UsedOnce sql) =
+        let
+            query = encodeQuery sql
+         in
+            (Encoded query, query)
+    advance cached@(Encoded query) = (cached, query)
+    encodeQuery = PG.Query . T.encodeUtf8 . escapePostgresqlPlaceholders
 
 insertSql' :: EntityDef -> [PersistValue] -> InsertSqlResult
 insertSql' ent vals =
