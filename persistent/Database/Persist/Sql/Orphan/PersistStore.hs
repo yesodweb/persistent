@@ -19,13 +19,14 @@ module Database.Persist.Sql.Orphan.PersistStore
 import Control.Exception (throwIO)
 import Control.Monad.IO.Class
 import Control.Monad.Trans.Reader (ReaderT, ask, local)
-import Data.Acquire (Acquire, with)
+import Data.Acquire (with)
 import qualified Data.Aeson as A
 import Data.ByteString.Char8 (readInteger)
 import Data.Conduit (ConduitM, runConduit, (.|))
 import qualified Data.Conduit.List as CL
 import qualified Data.Foldable as Foldable
 import Data.Function (on)
+import Data.IORef (newIORef, readIORef, writeIORef)
 import Data.Int (Int64)
 import Data.List (nubBy)
 import qualified Data.Map as Map
@@ -196,35 +197,43 @@ hasGeneratedNaturalKey def =
         Just pk -> any (not . isFieldNotGenerated) (compositeFields pk)
         Nothing -> False
 
--- PostgreSQL executes its statement during acquisition. A statement hook
--- can defer the acquisition until its source is pulled. Keep the original
--- acquisition and cleanup but omit the native result decoder before the
--- hook wraps the source. The cache and the connection are unchanged.
-discardQueryRows :: SqlBackend -> SqlBackend
-discardQueryRows conn =
-    conn{connHooks = SqlBackendHooks wrap}
-  where
-    wrap _ sql stmt =
-        hookGetStatement (connHooks conn) conn sql $
-            stmt
-                { stmtQuery = \vs ->
-                    pure () <$ (stmtQuery stmt vs :: Acquire (ConduitM () [PersistValue] IO ()))
+-- An eager statement runs when acquired. A hook can delay acquisition
+-- until its source is pulled, or pull a deferred source during acquisition.
+-- Observe acquisition within this one call, leaving the source and its
+-- cleanup intact. No state is shared across statements or connections.
+discardQueryRows
+    :: (MonadIO m) => Text -> [PersistValue] -> ReaderT SqlBackend m ()
+discardQueryRows sql vals = do
+    acquired <- liftIO $ newIORef False
+    let
+        observe conn =
+            conn
+                { connHooks = SqlBackendHooks $ \_ query stmt ->
+                    hookGetStatement (connHooks conn) conn query $
+                        stmt
+                            { stmtQuery = \vs -> do
+                                source <- stmtQuery stmt vs
+                                liftIO $ writeIORef acquired True
+                                pure source
+                            }
                 }
+    local observe $ withRawQuery sql vals $ do
+        opened <- liftIO $ readIORef acquired
+        if opened then pure () else () <$ CL.head
 
 insertWithoutKey
     :: (MonadIO m, PersistEntity record)
-    => (SqlBackend -> SqlBackend)
+    => (Text -> [PersistValue] -> ReaderT SqlBackend m ())
     -> record
     -> ReaderT SqlBackend m ()
-insertWithoutKey modifyQuery val = do
+insertWithoutKey runReturning val = do
     conn <- ask
     let
         def = entityDef (Just val)
         vals = mkInsertValues val
     case connInsertSql conn def vals of
         ISRSingle sql
-            | hasGeneratedNaturalKey def ->
-                local modifyQuery $ withRawQuery sql vals (() <$ CL.head)
+            | hasGeneratedNaturalKey def -> runReturning sql vals
             | otherwise -> withRawQuery sql vals (pure ())
         ISRInsertGet sql _ -> rawExecute sql vals
         ISRManyKeys sql _ -> rawExecute sql vals
@@ -253,7 +262,7 @@ instance PersistStoreWrite SqlBackend where
     insert val = do
         conn <- ask
         key <-
-            case connInsertSql conn insertDef vals of
+            case insertPlan conn of
                 ISRSingle sql -> withRawQuery sql vals $ do
                     x <- CL.head
                     case x of
@@ -318,9 +327,17 @@ instance PersistStoreWrite SqlBackend where
         tshow = T.pack . show
         throw = liftIO . throwIO . userError . T.unpack
         t = entityDef $ Just val
-        insertDef
-            | hasGeneratedNaturalKey t = requestGeneratedKey t
-            | otherwise = t
+        -- First consult the adapter with the original definition. A supplied
+        -- key or a custom returning statement is already a complete plan.
+        -- Only retry when the adapter explicitly leaves a generated key null.
+        insertPlan conn =
+            case connInsertSql conn t vals of
+                ISRManyKeys _ fields
+                    | hasGeneratedNaturalKey t
+                    , Just keys <- naturalKeyValues t fields
+                    , any (== PersistNull) keys ->
+                        connInsertSql conn (requestGeneratedKey t) vals
+                plan -> plan
         vals = mkInsertValues val
 
     insertMany [] = return []
@@ -439,7 +456,7 @@ instance PersistStoreWrite SqlWriteBackend where
     insert_ v =
         withBaseBackend $
             if hasGeneratedNaturalKey (entityDef $ Just v)
-                then insertWithoutKey id v
+                then insertWithoutKey (\sql vals -> withRawQuery sql vals (() <$ CL.head)) v
                 else insert v >> pure ()
     insertMany vs = withBaseBackend $ insertMany vs
     insertMany_ vs = withBaseBackend $ insertMany_ vs

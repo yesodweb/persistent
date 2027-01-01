@@ -23,6 +23,7 @@ import Data.Conduit (runConduit, yield, (.|))
 import qualified Data.Conduit.List as CL
 import Data.Fixed
 import Data.IntMap (IntMap)
+import qualified Data.Map.Strict as Map
 import qualified Data.Text as T
 import Data.Time
 import qualified Data.Vault.Strict as Vault
@@ -298,6 +299,45 @@ main = do
                 withReaderT SqlWriteBackend $ insert_ (GeneratedPrimary 0 73)
             get (GeneratedPrimaryKey 73) >>= (@== Just (GeneratedPrimary 73 72))
             get (GeneratedPrimaryKey 74) >>= (@== Just (GeneratedPrimary 74 73))
+        it "keeps the source when a hook pulls the insert during acquisition" $ runConnAssert $ do
+            _ <- runMigrationSilent generatedPrimaryMigration
+            let
+                drain = Sql.SqlBackendHooks $ \_ _ stmt ->
+                    pure
+                        stmt
+                            { Sql.stmtQuery = \vs -> do
+                                source <- Sql.stmtQuery stmt vs
+                                liftIO $ void $ runConduit $ source .| CL.consume
+                                pure (pure ())
+                            }
+                delayed backend =
+                    setConnHooks
+                        drain
+                        backend
+                            { Sql.connInsertSql = \_ _ ->
+                                Sql.ISRSingle "INSERT INTO generated_primary(source) VALUES (?) /* on pull */"
+                            , Sql.connPrepare = \sql -> do
+                                stmt <- Sql.connPrepare backend sql
+                                pure stmt{Sql.stmtQuery = \vs -> pure $ void $ liftIO $ Sql.stmtExecute stmt vs}
+                            }
+            local delayed $ insert_ (GeneratedPrimary 0 88)
+            get (GeneratedPrimaryKey 89) >>= (@== Just (GeneratedPrimary 89 88))
+        it "uses custom insert SQL registered under the original entity definition" $ runConnAssert $ do
+            _ <- runMigrationSilent generatedPrimaryMigration
+            let
+                record = GeneratedPrimary 0 90
+                registered =
+                    Map.singleton (entityDef (Just record)) $
+                        Sql.ISRSingle
+                            "INSERT INTO generated_primary(source) VALUES (? + 10) RETURNING computed"
+                lookupInsert conn =
+                    conn
+                        { Sql.connInsertSql = \def vs ->
+                            Map.findWithDefault (Sql.connInsertSql conn def vs) def registered
+                        }
+            key <- local lookupInsert $ insert record
+            key @== GeneratedPrimaryKey 101
+            get key >>= (@== Just (GeneratedPrimary 101 100))
         it "does not request the generated key for insert_" $ runConnAssert $ do
             _ <- runMigrationSilent generatedPrimaryMigration
             let
