@@ -5,6 +5,7 @@
 {-# LANGUAGE FlexibleInstances #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
+{-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE QuasiQuotes #-}
 {-# LANGUAGE StandaloneDeriving #-}
 {-# LANGUAGE TemplateHaskell #-}
@@ -95,6 +96,10 @@ DataTypeTable no-json
 share
     [mkPersist sqlSettings, mkMigrate "generatedPrimaryMigration"]
     [persistLowerCase|
+DiscardedDate
+    Id Day default='infinity'
+    source Int
+    deriving Eq Show
 GeneratedPrimary
     computed Int generated="source + 1"
     source Int
@@ -241,11 +246,17 @@ main = do
         TreeTest.specsWith runConnAssert
         PersistUniqueTest.specsWith runConnAssert
         PrimaryTest.specsWith runConnAssert
+        it "does not decode the unused date returned by insert_" $ runConnAssert $ do
+            rawExecute
+                "CREATE TEMP TABLE discarded_date(id date PRIMARY KEY DEFAULT 'infinity', source BIGINT)"
+                []
+            insert_ (DiscardedDate 42)
+            count ([] :: [Filter DiscardedDate]) >>= (@== 1)
         it "does not request the generated key for insert_" $ runConnAssert $ do
             _ <- runMigrationSilent generatedPrimaryMigration
             let
                 insertOnly = Sql.SqlBackendHooks $ \_ sql stmt -> do
-                    assertBool (T.unpack sql) $ not $ T.pack "RETURNING" `T.isInfixOf` T.toUpper sql
+                    assertBool (T.unpack sql) $ not $ "RETURNING" `T.isInfixOf` T.toUpper sql
                     pure stmt
             local (setConnHooks insertOnly) $ do
                 insert_ (GeneratedPrimary 0 1)
@@ -262,10 +273,9 @@ main = do
                                     | otherwise = "?"
                              in
                                 Sql.ISRManyKeys
-                                    ( T.pack $
-                                        "INSERT INTO generated_primary(computed, source) VALUES ("
-                                            <> keyColumn
-                                            <> ", ?)"
+                                    ( "INSERT INTO generated_primary(computed, source) VALUES ("
+                                        <> keyColumn
+                                        <> ", ?)"
                                     )
                                     []
                         }
@@ -281,7 +291,7 @@ main = do
                     conn
                         { Sql.connInsertSql = \_ _ ->
                             Sql.ISRManyKeys
-                                (T.pack "INSERT INTO generated_primary(source) VALUES (?); -- supplied key")
+                                "INSERT INTO generated_primary(source) VALUES (?); -- supplied key"
                                 [PersistInt64 51]
                         , Sql.connInsertManySql = Just $ \_ _ -> error "unexpected bulk insert"
                         }
@@ -295,15 +305,23 @@ main = do
                     conn
                         { Sql.connInsertSql = \def inputs ->
                             case Sql.connInsertSql conn def inputs of
-                                Sql.ISRSingle sql -> Sql.ISRSingle (sql <> T.pack "; -- returning")
-                                Sql.ISRManyKeys sql fs -> Sql.ISRManyKeys (sql <> T.pack "; -- plain") fs
+                                Sql.ISRSingle sql ->
+                                    Sql.ISRSingle
+                                        ("/* trace /* nested */ ? */ " <> sql <> "; -- returning")
+                                Sql.ISRManyKeys sql fs -> Sql.ISRManyKeys (sql <> "; -- plain") fs
                                 other -> other
                         }
             local terminated $ do
                 key <- insert (GeneratedPrimary 0 52)
                 key @== GeneratedPrimaryKey 53
                 get key >>= (@== Just (GeneratedPrimary 53 52))
-                insert_ (GeneratedPrimary 0 53)
+                let
+                    checkPlain = Sql.SqlBackendHooks $ \_ sql stmt -> do
+                        assertBool (T.unpack sql) $ not $ " RETURNING " `T.isInfixOf` sql
+                        assertBool (T.unpack sql) $ "/* trace" `T.isPrefixOf` sql
+                        assertBool (T.unpack sql) $ "; -- returning" `T.isSuffixOf` sql
+                        pure stmt
+                local (setConnHooks checkPlain) $ insert_ (GeneratedPrimary 0 53)
                 get (GeneratedPrimaryKey 54) >>= (@== Just (GeneratedPrimary 54 53))
         it "returns the generated natural key even when the input matches another key" $ runConnAssert $ do
             _ <- runMigrationSilent generatedPrimaryMigration

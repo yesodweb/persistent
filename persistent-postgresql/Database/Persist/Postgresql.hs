@@ -556,13 +556,42 @@ prepare' conn sql = do
 insertSql' :: EntityDef -> [PersistValue] -> InsertSqlResult
 insertSql' ent vals = fst (insertStatements ent vals)
 
--- The adapter owns the entire statement. Only use our write-only variant
--- if the statement still matches the one produced by this backend.
+-- A wrapper may put tracing comments around the generated INSERT. Match
+-- the entire statement and keep that surrounding text. Never strip a
+-- RETURNING clause from custom SQL or a second statement.
 plainInsert :: EntityDef -> Text -> Maybe Text
-plainInsert ent sql =
-    case insertStatements ent [] of
-        (ISRSingle returning, Just plain) | returning == sql -> Just plain
-        _ -> Nothing
+plainInsert ent sql = case insertStatements ent [] of
+    (ISRSingle returning, Just plain)
+        | sql == returning -> Just plain
+        | Right (prefix, suffix) <- AT.parseOnly (decorated returning) sql ->
+            Just (prefix <> plain <> suffix)
+    _ -> Nothing
+  where
+    decorated returning = do
+        (prefix, ()) <- AT.match trivia
+        _ <- AT.string returning
+        (suffix, ()) <- AT.match $ do
+            trivia
+            AT.option () (AT.char ';' *> trivia)
+        AT.endOfInput
+        pure (prefix, suffix)
+
+    trivia = do
+        AT.skipSpace
+        AT.peekChar >>= \case
+            Just '-' -> AT.string "--" *> AT.skipWhile (\c -> c /= '\n' && c /= '\r') *> trivia
+            Just '/' -> AT.string "/*" *> blockComment *> trivia
+            _ -> pure ()
+
+    -- PostgreSQL block comments nest.
+    blockComment = do
+        AT.skipWhile (\c -> c /= '*' && c /= '/')
+        c <- AT.anyChar
+        next <- AT.peekChar
+        case (c, next) of
+            ('*', Just '/') -> void AT.anyChar
+            ('/', Just '*') -> AT.anyChar *> blockComment *> blockComment
+            _ -> blockComment
 
 -- PostgreSQL requires SELECT on columns named in RETURNING. Keep the
 -- plain insert for insert_ on tables with a generated natural key.

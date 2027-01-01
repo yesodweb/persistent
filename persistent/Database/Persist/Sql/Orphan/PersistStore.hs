@@ -219,8 +219,9 @@ instance PersistStoreWrite SqlBackend where
                 , Just plain <- Vault.lookup plainInsertKey (connVault conn)
                 , Just statement <- plain def sql ->
                     rawExecute statement vals
-                -- Some adapters execute only when the first result is pulled.
-                | otherwise -> withRawQuery sql vals $ CL.head >> pure ()
+                -- Acquiring an eager query executes it. Leave discarded
+                -- fields undecoded, as they may have no Haskell value.
+                | otherwise -> withRawQuery sql vals (pure ())
             ISRInsertGet sql _ -> rawExecute sql vals
             ISRManyKeys sql _ -> rawExecute sql vals
 
@@ -406,7 +407,13 @@ instance PersistStoreWrite SqlBackend where
                 ]
 instance PersistStoreWrite SqlWriteBackend where
     insert v = withBaseBackend $ insert v
-    insert_ v = withBaseBackend $ insert_ v
+    insert_ v = withBaseBackend $ do
+        conn <- ask
+        -- Use the backend's write-only path when available. Otherwise
+        -- preserve the default insert for adapters that execute on pull.
+        case Vault.lookup plainInsertKey (connVault conn) of
+            Just _ -> insert_ v
+            Nothing -> insert v >> pure ()
     insertMany vs = withBaseBackend $ insertMany vs
     insertMany_ vs = withBaseBackend $ insertMany_ vs
     insertEntityMany vs = withBaseBackend $ insertEntityMany vs
