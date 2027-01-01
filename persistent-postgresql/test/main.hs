@@ -18,10 +18,12 @@ import PgInit
 
 import Data.Aeson
 import qualified Data.ByteString as BS
+import Data.Conduit (yield)
 import Data.Fixed
 import Data.IntMap (IntMap)
 import qualified Data.Text as T
 import Data.Time
+import qualified Data.Vault.Strict as Vault
 import qualified Database.Persist.Sql.Types.Internal as Sql
 import Test.QuickCheck
 
@@ -252,6 +254,25 @@ main = do
                 []
             insert_ (DiscardedDate 42)
             count ([] :: [Filter DiscardedDate]) >>= (@== 1)
+        it "steps a custom returning statement on SqlWriteBackend" $ runConnAssert $ do
+            _ <- runMigrationSilent generatedPrimaryMigration
+            let
+                onPull = Sql.SqlBackendHooks $ \_ _ stmt ->
+                    pure
+                        stmt
+                            { Sql.stmtQuery = \vs -> pure $ do
+                                void $ liftIO $ Sql.stmtExecute stmt vs
+                                yield [PersistInt64 74]
+                            }
+                delayed backend =
+                    setConnHooks
+                        onPull
+                        backend
+                            { Sql.connInsertSql = \_ _ ->
+                                Sql.ISRSingle "INSERT INTO generated_primary(source) VALUES (?)"
+                            }
+            local delayed $ withReaderT SqlWriteBackend $ insert_ (GeneratedPrimary 0 73)
+            get (GeneratedPrimaryKey 74) >>= (@== Just (GeneratedPrimary 74 73))
         it "does not request the generated key for insert_" $ runConnAssert $ do
             _ <- runMigrationSilent generatedPrimaryMigration
             let
@@ -260,7 +281,10 @@ main = do
                     pure stmt
             local (setConnHooks insertOnly) $ do
                 insert_ (GeneratedPrimary 0 1)
-                withReaderT SqlWriteBackend $ insert_ (GeneratedPrimary 0 2)
+                local (setConnVault Vault.empty) $
+                    withReaderT SqlWriteBackend $
+                        insert_ (GeneratedPrimary 0 2)
+            get (GeneratedPrimaryKey 3) >>= (@== Just (GeneratedPrimary 3 2))
         it "passes the original generated key definition to insert_ adapters" $ runConnAssert $ do
             _ <- runMigrationSilent generatedPrimaryMigration
             let
@@ -307,7 +331,10 @@ main = do
                             case Sql.connInsertSql conn def inputs of
                                 Sql.ISRSingle sql ->
                                     Sql.ISRSingle
-                                        ("/* trace /* nested */ ? */ " <> sql <> "; -- returning")
+                                        ( "/* trace /* nested */ ? */ "
+                                            <> T.replace "INSERT INTO" "INSERT /* inline ? */ INTO" sql
+                                            <> "; -- returning"
+                                        )
                                 Sql.ISRManyKeys sql fs -> Sql.ISRManyKeys (sql <> "; -- plain") fs
                                 other -> other
                         }
@@ -319,6 +346,7 @@ main = do
                     checkPlain = Sql.SqlBackendHooks $ \_ sql stmt -> do
                         assertBool (T.unpack sql) $ not $ " RETURNING " `T.isInfixOf` sql
                         assertBool (T.unpack sql) $ "/* trace" `T.isPrefixOf` sql
+                        assertBool (T.unpack sql) $ "/* inline ? */" `T.isInfixOf` sql
                         assertBool (T.unpack sql) $ "; -- returning" `T.isSuffixOf` sql
                         pure stmt
                 local (setConnHooks checkPlain) $ insert_ (GeneratedPrimary 0 53)

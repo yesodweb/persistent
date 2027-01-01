@@ -76,6 +76,7 @@ test-suite test
       aeson
     , base                        >=4.9 && <5
     , bytestring
+    , conduit
     , containers
     , fast-logger
     , hspec                       >=2.4
@@ -100,6 +101,7 @@ test-suite test
     , unliftio
     , unliftio-core
     , unordered-containers
+    , vault
     , vector
 
   default-language: Haskell2010

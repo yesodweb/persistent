@@ -106,6 +106,7 @@ import Data.Data (Data)
 import Data.Either (partitionEithers)
 import Data.IORef
 import Data.Int (Int64)
+import Data.List (intersperse)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map as Map
 import qualified Data.Monoid as Monoid
@@ -126,7 +127,7 @@ import Database.Persist.Sql
 import Database.Persist.Sql.Raw.Internal (escapePostgresqlPlaceholders)
 import qualified Database.Persist.Sql.Util as Util
 import Database.Persist.SqlBackend
-import Database.Persist.SqlBackend.Internal.InsertSqlResult (plainInsertKey)
+import qualified Database.Persist.SqlBackend.Internal as Sql
 import System.IO.Unsafe (unsafePerformIO)
 
 -- | A @libpq@ connection string.  A simple example of connection
@@ -507,7 +508,7 @@ createBackend logFunc serverVersion smap conn =
         maybe id setConnUpsertSql (upsertFunction upsertSql' serverVersion) $
             setConnInsertManySql insertManySql' $
                 maybe id setConnRepsertManySql (upsertFunction repsertManySql serverVersion) $
-                    modifyConnVault installConnection $
+                    installConnection $
                         mkSqlBackend
                             MkSqlBackendArgs
                                 { connPrepare = prepare' conn
@@ -537,9 +538,9 @@ createBackend logFunc serverVersion smap conn =
                                 , connLogFunc = logFunc
                                 }
   where
-    installConnection =
-        Vault.insert plainInsertKey plainInsert
-            . Vault.insert underlyingConnectionKey conn
+    installConnection backend =
+        modifyConnVault (Vault.insert underlyingConnectionKey conn) $
+            backend{Sql.connInsertSqlWithoutKey = plainInsert}
 
 prepare' :: PG.Connection -> Text -> IO Statement
 prepare' conn sql = do
@@ -556,25 +557,44 @@ prepare' conn sql = do
 insertSql' :: EntityDef -> [PersistValue] -> InsertSqlResult
 insertSql' ent vals = fst (insertStatements ent vals)
 
--- A wrapper may put tracing comments around the generated INSERT. Match
--- the entire statement and keep that surrounding text. Never strip a
--- RETURNING clause from custom SQL or a second statement.
+-- The statement may include tracing comments. Only remove the generated
+-- RETURNING clause if the complete statement matches the expected tokens.
+-- Preserve the actual insert, including its whitespace and comments.
 plainInsert :: EntityDef -> Text -> Maybe Text
 plainInsert ent sql = case insertStatements ent [] of
     (ISRSingle returning, Just plain)
         | sql == returning -> Just plain
-        | Right (prefix, suffix) <- AT.parseOnly (decorated returning) sql ->
-            Just (prefix <> plain <> suffix)
+        | Right traced <- AT.parseOnly decorated sql -> Just traced
     _ -> Nothing
   where
-    decorated returning = do
-        (prefix, ()) <- AT.match trivia
-        _ <- AT.string returning
+    -- Treat each quoted name as one token, even if it contains comment
+    -- delimiters, punctuation or the word RETURNING.
+    tokens = mapM_ (\t -> trivia *> AT.string t)
+    columns = tokens . intersperse ","
+    (names, placeholders) = unzip (Util.mkInsertPlaceholders ent escapeF)
+    decorated = do
+        (prefix, ()) <- AT.match $ do
+            tokens ["INSERT", "INTO", escapeE $ getEntityDBName ent]
+            if null names
+                then tokens ["DEFAULT", "VALUES"]
+                else do
+                    tokens ["("]
+                    columns names
+                    tokens [")", "VALUES", "("]
+                    columns placeholders
+                    tokens [")"]
+        -- A trace may also sit just before or inside RETURNING.
+        let
+            returning = "RETURNING" : intersperse "," (NEL.toList $ Util.dbIdColumnsEsc escapeF ent)
+        traces <- forM returning $ \token -> do
+            (gap, ()) <- AT.match trivia
+            _ <- AT.string token
+            pure $ if T.null (T.strip gap) then "" else gap
         (suffix, ()) <- AT.match $ do
             trivia
             AT.option () (AT.char ';' *> trivia)
         AT.endOfInput
-        pure (prefix, suffix)
+        pure (prefix <> T.concat traces <> suffix)
 
     trivia = do
         AT.skipSpace

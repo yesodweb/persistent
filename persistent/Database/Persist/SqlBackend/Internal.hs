@@ -40,6 +40,10 @@ data SqlBackend = SqlBackend
     , connInsertSql :: EntityDef -> [PersistValue] -> InsertSqlResult
     -- ^ This function generates the SQL and values necessary for
     -- performing an insert against the database.
+    , connInsertSqlWithoutKey :: EntityDef -> Text -> Maybe Text
+    -- ^ Given the actual single-row statement for a natural key, a backend
+    -- may supply an equivalent plain insert for 'insert_'. Return 'Nothing'
+    -- when the original query should run unchanged.
     , connInsertManySql :: Maybe (EntityDef -> [[PersistValue]] -> InsertSqlResult)
     -- ^ SQL for inserting many rows and returning their primary keys, for
     -- backends that support this functionality. If 'Nothing', rows will be
@@ -165,6 +169,7 @@ mkSqlBackend MkSqlBackendArgs{..} =
         , connRepsertManySql = Nothing
         , connPutManySql = Nothing
         , connUpsertSql = Nothing
+        , connInsertSqlWithoutKey = \_ _ -> Nothing
         , connInsertManySql = Nothing
         , connVault = Vault.empty
         , connHooks = emptySqlBackendHooks

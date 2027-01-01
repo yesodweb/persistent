@@ -31,7 +31,6 @@ import Data.List (nubBy)
 import qualified Data.Map as Map
 import Data.Text (Text, unpack)
 import qualified Data.Text as T
-import qualified Data.Vault.Strict as Vault
 import Data.Void (Void)
 import GHC.Generics (Generic)
 import Web.HttpApiData (FromHttpApiData, ToHttpApiData)
@@ -53,7 +52,6 @@ import Database.Persist.Sql.Util
     , parseEntityValues
     , updatePersistValue
     )
-import Database.Persist.SqlBackend.Internal.InsertSqlResult (plainInsertKey)
 
 withRawQuery
     :: (MonadIO m)
@@ -189,6 +187,25 @@ instance BackendCompatible SqlBackend SqlReadBackend where
 instance BackendCompatible SqlBackend SqlWriteBackend where
     projectBackend = unSqlWriteBackend
 
+insertWithoutKey
+    :: (MonadIO m, PersistEntity record)
+    => ConduitM [PersistValue] Void IO ()
+    -> record
+    -> ReaderT SqlBackend m ()
+insertWithoutKey sink val = do
+    conn <- ask
+    let
+        def = entityDef (Just val)
+        vals = mkInsertValues val
+    case connInsertSql conn def vals of
+        ISRSingle sql
+            | Just _ <- entityPrimary def
+            , Just plain <- connInsertSqlWithoutKey conn def sql ->
+                rawExecute plain vals
+            | otherwise -> withRawQuery sql vals sink
+        ISRInsertGet sql _ -> rawExecute sql vals
+        ISRManyKeys sql _ -> rawExecute sql vals
+
 instance PersistStoreWrite SqlBackend where
     update _ [] = return ()
     update k upds = do
@@ -208,22 +225,8 @@ instance PersistStoreWrite SqlBackend where
         rawExecute sql $
             map updatePersistValue upds `mappend` keyToValues k
 
-    insert_ val = do
-        conn <- ask
-        let
-            def = entityDef (Just val)
-            vals = mkInsertValues val
-        case connInsertSql conn def vals of
-            ISRSingle sql
-                | Just _ <- entityPrimary def
-                , Just plain <- Vault.lookup plainInsertKey (connVault conn)
-                , Just statement <- plain def sql ->
-                    rawExecute statement vals
-                -- Acquiring an eager query executes it. Leave discarded
-                -- fields undecoded, as they may have no Haskell value.
-                | otherwise -> withRawQuery sql vals (pure ())
-            ISRInsertGet sql _ -> rawExecute sql vals
-            ISRManyKeys sql _ -> rawExecute sql vals
+    -- The query can execute on acquisition. Leave unused fields undecoded.
+    insert_ = insertWithoutKey (pure ())
 
     insert val = do
         conn <- ask
@@ -407,13 +410,16 @@ instance PersistStoreWrite SqlBackend where
                 ]
 instance PersistStoreWrite SqlWriteBackend where
     insert v = withBaseBackend $ insert v
-    insert_ v = withBaseBackend $ do
-        conn <- ask
-        -- Use the backend's write-only path when available. Otherwise
-        -- preserve the default insert for adapters that execute on pull.
-        case Vault.lookup plainInsertKey (connVault conn) of
-            Just _ -> insert_ v
-            Nothing -> insert v >> pure ()
+
+    -- Only generated natural keys need a different insert to avoid
+    -- requesting read permission. Keep stepping returning statements
+    -- for adapters that execute on the first pull.
+    insert_ v = withBaseBackend $
+        case entityPrimary (entityDef $ Just v) of
+            Just pk
+                | any (not . isFieldNotGenerated) (compositeFields pk) ->
+                    insertWithoutKey (() <$ CL.head) v
+            _ -> insert v >> pure ()
     insertMany vs = withBaseBackend $ insertMany vs
     insertMany_ vs = withBaseBackend $ insertMany_ vs
     insertEntityMany vs = withBaseBackend $ insertEntityMany vs
