@@ -314,6 +314,20 @@ main = do
             -- A NaN in an unrelated column must not change the layout.
             key4 <- insert (GeneratedFirst 74 24 (Just (0 / 0)))
             key4 @== GeneratedFirstKey 24
+            -- Here the returned prefix [59, 9] is identical to the binds.
+            -- The adapter binds payload first, so the stored key is 9.
+            let
+                reordered backend =
+                    backend
+                        { connInsertSql = \_ xs ->
+                            ISRManyKeys
+                                "INSERT INTO generated_first(payload,identifier) VALUES (?,?)"
+                                xs
+                        }
+            key5 <- local reordered $ insert (GeneratedFirst 59 59 (Just 9))
+            key5 @== GeneratedFirstKey 9
+            stored <- get key5
+            fmap generatedFirstComputed stored @== Just 59
 
         it "issue #328" $ asIO $ runSqliteInfo (mkSqliteConnectionInfo ":memory:") $ do
             void $ runMigrationSilent migrateAll

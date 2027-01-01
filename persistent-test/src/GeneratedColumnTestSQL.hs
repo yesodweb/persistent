@@ -17,6 +17,13 @@ GenTest sql=gen_test
   fieldThree Text Maybe generated=COALESCE(field_one,field_two)
   deriving Show Eq
 
+GenBeforeKey
+  generatedValue Int generated=5
+  identifier Int
+  payload Int
+  Primary identifier
+  deriving Show Eq
+
 MigrateTestV1 sql=gen_migrate_test
   sickness Int
   cromulence Int generated=5
@@ -50,6 +57,12 @@ specsWith runDB = describe "PersistLiteral field" $ do
         Just (MigrateTestV1 sickness1 cromulence1) <- get k1
         liftIO $ sickness1 @?= 0
         liftIO $ cromulence1 @?= 5
+
+    it "returns a natural key after a generated column" $ runDB $ do
+        runMigration migrate1
+        deleteWhere ([] :: [Filter GenBeforeKey])
+        row <- insertEntity $ GenBeforeKey 0 21 9
+        row @== Entity (GenBeforeKeyKey 21) (GenBeforeKey 5 21 9)
 
     it "should support adding or removing generation expressions from columns" $ runDB $ do
         runMigration migrate2

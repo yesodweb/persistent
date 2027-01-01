@@ -6,7 +6,8 @@
     * Decode natural-key fields once and respect `Primary` order when inserting
       records, loading entities and selecting keys. Project each key before
       returning the row to avoid retaining unrelated fields. Preserve the
-      adapter’s single-row statement for generated natural keys. Fixes
+      adapter’s single-row statement and the field positions supplied by
+      custom insert adapters. Fixes
       [#780](https://github.com/yesodweb/persistent/issues/780).
 
 # 2.18.1.1

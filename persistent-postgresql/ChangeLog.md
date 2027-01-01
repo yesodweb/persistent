@@ -6,6 +6,8 @@
   * Read generated primary-key columns back from PostgreSQL so `insert` and
     `insertEntity` return the stored key. `insert_` still only needs insert
     privileges for tables with a generated natural key.
+  * Keep key values in their record positions even when a generated column
+    appears before a natural key.
 
 # 2.14.3.1
 

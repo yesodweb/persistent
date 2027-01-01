@@ -31,6 +31,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NEL
 import Database.Persist.Class.PersistEntity
 import Database.Persist.Sql.Util
+import qualified Language.Haskell.TH as TH
 import System.Mem (getAllocationCounter)
 
 instance (PersistFieldSql a) => PersistFieldSql (NonEmpty a) where
@@ -84,6 +85,30 @@ HasNonEmptyListKeyField
     names (NonEmpty (Key NormalModel))
     deriving Eq Show
 |]
+
+-- Exercise the default method used by handwritten instances without
+-- duplicating all of the unrelated PersistEntity methods in this test.
+$( do
+    declarations <-
+        mkPersist
+            sqlSettings
+            [persistLowerCase|
+DefaultProjection
+    a Int
+    label Text
+    b Int
+    Primary b a
+    deriving Eq Show
+|]
+    let
+        omitProjection (TH.InstanceD overlap context typ methods) =
+            TH.InstanceD overlap context typ (filter keep methods)
+        omitProjection dec = dec
+        keep (TH.ValD (TH.VarP name) _ _) = name /= 'keyFromRecordM
+        keep (TH.FunD name _) = name /= 'keyFromRecordM
+        keep _ = True
+    pure (map omitProjection declarations)
+ )
 
 -- Warm the decoder once, then force both key components inside the measurement.
 -- NOINLINE keeps the second call from reusing the first result.
@@ -206,6 +231,15 @@ spec = describe "{to,from}PersistValues" $ do
                 record = ReorderedPrimary 10 "between" 20
             parseEntityValues (entityDef (Proxy @ReorderedPrimary)) values
                 `shouldBe` Right (Entity (ReorderedPrimaryKey 20 10) record)
+        it "respects Primary order without a keyFromRecordM projection" $ do
+            case keyFromRecordM @DefaultProjection of
+                Just _ -> expectationFailure "expected the default keyFromRecordM"
+                Nothing -> pure ()
+            let
+                values = [PersistInt64 10, PersistText "between", PersistInt64 20]
+                record = DefaultProjection 10 "between" 20
+            parseEntityValues (entityDef (Proxy @DefaultProjection)) values
+                `shouldBe` Right (Entity (DefaultProjectionKey 20 10) record)
         describe "IsMigrationOnly" $ do
             subject
                 [ PersistInt64 20

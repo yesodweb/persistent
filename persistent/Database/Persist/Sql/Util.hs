@@ -52,6 +52,7 @@ import Database.Persist
     , toPersistValue
     )
 
+import Database.Persist.Sql.Internal (naturalKeyValues)
 import Database.Persist.SqlBackend.Internal (SqlBackend (..))
 
 keyAndEntityColumnNames :: EntityDef -> SqlBackend -> NonEmpty Text
@@ -178,14 +179,9 @@ parseEntityValues t vals =
                 key = mkKey record
             key `seq` pure (Entity key record)
         -- Handwritten instances may not provide keyFromRecordM.
-        Just pdef ->
-            let
-                pks = fmap fieldHaskell $ compositeFields pdef
-                keyvals =
-                    map snd . filter ((`elem` pks) . fst) $
-                        zip (map fieldHaskell $ getEntityFields t) vals
-             in
-                fromPersistValuesComposite' keyvals vals
+        Just _ -> case naturalKeyValues t vals of
+            Nothing -> Left "parseEntityValues: missing primary key column"
+            Just keyvals -> fromPersistValuesComposite' keyvals vals
         Nothing -> fromPersistValues' vals
   where
     fromPersistValues' (kpv : xs) =

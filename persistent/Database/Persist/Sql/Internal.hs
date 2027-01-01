@@ -5,7 +5,8 @@
 
 -- | Intended for creating new backends.
 module Database.Persist.Sql.Internal
-    ( mkColumns
+    ( naturalKeyValues
+    , mkColumns
     , defaultAttribute
     , BackendSpecificOverrides (..)
     , getBackendSpecificForeignKeyName
@@ -16,6 +17,7 @@ module Database.Persist.Sql.Internal
     ) where
 
 import Control.Applicative ((<|>))
+import Data.Foldable (toList)
 import Data.Monoid (mappend, mconcat)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -24,6 +26,16 @@ import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
 import Database.Persist.EntityDef
 import Database.Persist.Sql.Types
 import Database.Persist.Types
+
+-- | Pick key components in Primary order from a row in record order.
+-- Adapters can omit trailing fields as long as all key columns are present.
+naturalKeyValues :: EntityDef -> [PersistValue] -> Maybe [PersistValue]
+naturalKeyValues def values =
+    traverse
+        (\field -> lookup (fieldHaskell field) row)
+        (toList $ getEntityKeyFields def)
+  where
+    row = zip (map fieldHaskell $ getEntityFields def) values
 
 -- | Record of functions to override the default behavior in 'mkColumns'.  It is
 -- recommended you initialize this with 'emptyBackendSpecificOverrides' and

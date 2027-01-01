@@ -1,5 +1,11 @@
 # Changelog for persistent-sqlite
 
+## Unreleased
+
+* [#1662](https://github.com/yesodweb/persistent/pull/1662)
+    * Return the correct natural key from `insert` when a generated column
+      appears before a key field in the record.
+
 ## 2.13.3.1
 
 * [1585](https://github.com/yesodweb/persistent/pull/1585)

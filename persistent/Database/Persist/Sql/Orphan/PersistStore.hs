@@ -39,6 +39,7 @@ import Web.PathPieces (PathPiece)
 import Database.Persist
 import Database.Persist.Class ()
 import Database.Persist.Sql.Class (PersistFieldSql)
+import Database.Persist.Sql.Internal (naturalKeyValues)
 import Database.Persist.Sql.Raw
 import Database.Persist.Sql.Types
 import Database.Persist.Sql.Types.Internal
@@ -227,8 +228,9 @@ instance PersistStoreWrite SqlBackend where
             esql = case connInsertSql conn t vals of
                 ISRManyKeys sql fs
                     | any (not . isFieldNotGenerated) (getEntityKeyFields t)
-                    , usesInsertFields fs
-                    , connRDBMS conn == "postgresql" ->
+                    , connRDBMS conn == "postgresql"
+                    , length fs < length (getEntityFields t)
+                        || maybe True (elem PersistNull) (naturalKeyValues t fs) ->
                         ISRSingle
                             (sql <> " RETURNING " <> commaSeparated (Foldable.toList (dbIdColumns conn t)))
                 other -> other
@@ -284,17 +286,11 @@ instance PersistStoreWrite SqlBackend where
                 ISRManyKeys sql fs -> do
                     -- Decode the serialized values in declared key order so
                     -- field conversions are reflected in the returned key.
-                    let
-                        fields
-                            | usesInsertFields fs = filter isFieldNotGenerated allFields
-                            | otherwise = allFields
-                        inputs = zip (map fieldHaskell fields) fs
-                        keyValue field = lookup (fieldHaskell field) inputs
-                    case traverse keyValue (getEntityKeyFields t) of
+                    case naturalKeyValues t fs of
                         Nothing -> error "ISRManyKeys: missing primary key column"
                         Just keyvals -> do
                             rawExecute sql vals
-                            case keyFromValues (Foldable.toList keyvals) of
+                            case keyFromValues keyvals of
                                 Right k -> return k
                                 Left e -> error $ "ISRManyKeys: unexpected keyvals result: " `mappend` unpack e
 
@@ -305,17 +301,6 @@ instance PersistStoreWrite SqlBackend where
         throw = liftIO . throwIO . userError . T.unpack
         t = entityDef $ Just val
         vals = mkInsertValues val
-        allFields = getEntityFields t
-
-        -- Built-in backends echo the inputs, which omit generated columns.
-        -- Other adapters can supply a row or just its prefix. A prefix can
-        -- have the same length as the inputs, so length alone is ambiguous.
-        usesInsertFields fs = length fs < length allFields && sameInputs fs vals
-        sameInputs [] [] = True
-        sameInputs (x : xs) (y : ys)
-            -- A value containing NaN does not compare equal to itself.
-            | x == y || (x /= x && y /= y) = sameInputs xs ys
-        sameInputs _ _ = False
 
     insertMany [] = return []
     insertMany vals = do

@@ -391,7 +391,7 @@ insertSql' :: EntityDef -> [PersistValue] -> InsertSqlResult
 insertSql' ent vals =
     case getEntityId ent of
         EntityIdNaturalKey _ ->
-            ISRManyKeys sql vals
+            ISRManyKeys sql (recordValues (getEntityFields ent) vals)
           where
             sql =
                 T.concat
@@ -430,6 +430,12 @@ insertSql' ent vals =
                                 ]
                     ]
   where
+    -- ISRManyKeys is in record order. Only the actual binds omit generated columns.
+    recordValues (field : fields) xs
+        | Just _ <- fieldGenerated field = PersistNull : recordValues fields xs
+    recordValues (_ : fields) (x : xs) = x : recordValues fields xs
+    recordValues _ xs = xs
+
     notGenerated =
         isNothing . fieldGenerated
     cols =
