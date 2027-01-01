@@ -187,24 +187,11 @@ instance BackendCompatible SqlBackend SqlReadBackend where
 instance BackendCompatible SqlBackend SqlWriteBackend where
     projectBackend = unSqlWriteBackend
 
-insertWithoutKey
-    :: (MonadIO m, PersistEntity record)
-    => ConduitM [PersistValue] Void IO ()
-    -> record
-    -> ReaderT SqlBackend m ()
-insertWithoutKey sink val = do
-    conn <- ask
-    let
-        def = entityDef (Just val)
-        vals = mkInsertValues val
-    case connInsertSql conn def vals of
-        ISRSingle sql
-            | Just _ <- entityPrimary def
-            , Just plain <- connInsertSqlWithoutKey conn def sql ->
-                rawExecute plain vals
-            | otherwise -> withRawQuery sql vals sink
-        ISRInsertGet sql _ -> rawExecute sql vals
-        ISRManyKeys sql _ -> rawExecute sql vals
+hasGeneratedNaturalKey :: EntityDef -> Bool
+hasGeneratedNaturalKey def =
+    case entityPrimary def of
+        Just pk -> any (not . isFieldNotGenerated) (compositeFields pk)
+        Nothing -> False
 
 instance PersistStoreWrite SqlBackend where
     update _ [] = return ()
@@ -225,8 +212,23 @@ instance PersistStoreWrite SqlBackend where
         rawExecute sql $
             map updatePersistValue upds `mappend` keyToValues k
 
-    -- The query can execute on acquisition. Leave unused fields undecoded.
-    insert_ = insertWithoutKey (pure ())
+    insert_ val = do
+        conn <- ask
+        let
+            def = entityDef (Just val)
+            vals = mkInsertValues val
+        case connInsertSql conn def vals of
+            ISRSingle sql
+                | hasGeneratedNaturalKey def ->
+                    case connInsertSqlWithoutKey conn def sql of
+                        Just plain -> rawExecute plain vals
+                        -- A custom statement may execute on the first pull.
+                        Nothing -> withRawQuery sql vals (() <$ CL.head)
+                -- Keep the existing acquisition-only behavior for ordinary
+                -- IDs. A discarded field may have no Haskell representation.
+                | otherwise -> withRawQuery sql vals (pure ())
+            ISRInsertGet sql _ -> rawExecute sql vals
+            ISRManyKeys sql _ -> rawExecute sql vals
 
     insert val = do
         conn <- ask
@@ -411,15 +413,11 @@ instance PersistStoreWrite SqlBackend where
 instance PersistStoreWrite SqlWriteBackend where
     insert v = withBaseBackend $ insert v
 
-    -- Only generated natural keys need a different insert to avoid
-    -- requesting read permission. Keep stepping returning statements
-    -- for adapters that execute on the first pull.
-    insert_ v = withBaseBackend $
-        case entityPrimary (entityDef $ Just v) of
-            Just pk
-                | any (not . isFieldNotGenerated) (compositeFields pk) ->
-                    insertWithoutKey (() <$ CL.head) v
-            _ -> insert v >> pure ()
+    insert_ v =
+        withBaseBackend $
+            if hasGeneratedNaturalKey (entityDef $ Just v)
+                then insert_ v
+                else insert v >> pure ()
     insertMany vs = withBaseBackend $ insertMany vs
     insertMany_ vs = withBaseBackend $ insertMany_ vs
     insertEntityMany vs = withBaseBackend $ insertEntityMany vs

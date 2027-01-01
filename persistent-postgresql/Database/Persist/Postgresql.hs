@@ -569,7 +569,13 @@ plainInsert ent sql = case insertStatements ent [] of
   where
     -- Treat each quoted name as one token, even if it contains comment
     -- delimiters, punctuation or the word RETURNING.
-    tokens = mapM_ (\t -> trivia *> AT.string t)
+    -- Only SQL keywords start with an unquoted letter in this template.
+    matchToken t
+        | Just (c, _) <- T.uncons t
+        , c >= 'A' && c <= 'Z' =
+            AT.asciiCI t
+        | otherwise = AT.string t
+    tokens = mapM_ (\t -> trivia *> matchToken t)
     columns = tokens . intersperse ","
     (names, placeholders) = unzip (Util.mkInsertPlaceholders ent escapeF)
     decorated = do
@@ -588,7 +594,7 @@ plainInsert ent sql = case insertStatements ent [] of
             returning = "RETURNING" : intersperse "," (NEL.toList $ Util.dbIdColumnsEsc escapeF ent)
         traces <- forM returning $ \token -> do
             (gap, ()) <- AT.match trivia
-            _ <- AT.string token
+            _ <- matchToken token
             pure $ if T.null (T.strip gap) then "" else gap
         (suffix, ()) <- AT.match $ do
             trivia
