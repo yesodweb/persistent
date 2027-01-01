@@ -18,39 +18,59 @@ type Parser = ByteString -> Maybe UTCTime
 -- Keep each call independent, including the warmup. Comparing with a known
 -- result forces both the calendar date and the fractional seconds.
 {-# NOINLINE measure #-}
-measure :: Parser -> ByteString -> IO Int64
-measure parse input = do
-    let
-        expected = UTCTime (fromGregorian 2024 2 29) 45296.123456
+measure :: UTCTime -> Parser -> ByteString -> IO Int64
+measure expected parse input = do
     before <- getAllocationCounter
     correct <- evaluate (parse input == Just expected)
     after <- getAllocationCounter
     unless correct $ fail "unexpected timestamp"
     pure (before - after)
 
-compareParsers :: String -> ByteString -> Parser -> Parser -> IO ()
-compareParsers label input driver fast = do
-    _ <- measure driver input
-    _ <- measure fast input
-    baseline <- measure driver input
-    actual <- measure fast input
+compareParsers :: UTCTime -> String -> ByteString -> Parser -> Parser -> IO ()
+compareParsers expected label input driver fast = do
+    _ <- measure expected driver input
+    _ <- measure expected fast input
+    baseline <- measure expected driver input
+    actual <- measure expected fast input
     putStrLn $
         unwords
-            [label, "driver", show baseline, "bytes, fast path", show actual, "bytes"]
+            [ label
+            , show input
+            , "driver"
+            , show baseline
+            , "bytes, fast path"
+            , show actual
+            , "bytes"
+            ]
     unless (actual < baseline) $ fail "timestamp allocation regression"
 
 main :: IO ()
-main = do
-    let
-        value = "2024-02-29 12:34:56.123456"
-        asMaybe = either (const Nothing) Just
-    compareParsers
-        "timestamp"
-        value
-        (fmap (localTimeToUTC utc) . asMaybe . PG.parseLocalTime)
-        Fast.parseTimestamp
-    compareParsers
-        "timestamptz"
-        (value <> "+00")
-        (asMaybe . PG.parseUTCTime)
-        Fast.parseTimestampTZ
+main =
+    mapM_
+        check
+        [ ("", 45296)
+        , (".1", 45296.1)
+        , (".01", 45296.01)
+        , (".123", 45296.123)
+        , (".2345", 45296.2345)
+        , (".00102", 45296.00102)
+        , (".123456", 45296.123456)
+        ]
+  where
+    check (suffix, seconds) = do
+        let
+            expected = UTCTime (fromGregorian 2024 2 29) seconds
+            value = "2024-02-29 12:34:56" <> suffix
+            asMaybe = either (const Nothing) Just
+        compareParsers
+            expected
+            "timestamp"
+            value
+            (fmap (localTimeToUTC utc) . asMaybe . PG.parseLocalTime)
+            Fast.parseTimestamp
+        compareParsers
+            expected
+            "timestamptz"
+            (value <> "+00")
+            (asMaybe . PG.parseUTCTime)
+            Fast.parseTimestampTZ

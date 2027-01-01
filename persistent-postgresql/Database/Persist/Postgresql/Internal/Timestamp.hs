@@ -12,8 +12,12 @@ import qualified Data.ByteString.Char8 as B
 import Data.Char (isDigit, ord)
 import Data.Time (UTCTime (..), fromGregorianValid, picosecondsToDiffTime)
 
+-- Share this literal even when the caller builds without optimization.
+utcSuffix :: ByteString
+utcSuffix = "+00"
+
 parseTimestampTZ :: ByteString -> Maybe UTCTime
-parseTimestampTZ bytes = B.stripSuffix "+00" bytes >>= parseTimestamp
+parseTimestampTZ bytes = B.stripSuffix utcSuffix bytes >>= parseTimestamp
 
 -- | Parse YYYY-MM-DD HH:MM:SS[.ffffff]. Persistent interprets a timestamp
 -- without a time zone as UTC. PostgreSQL emits at most six decimal places.
@@ -26,7 +30,7 @@ parseTimestamp bytes
     , ' ' <- at 10
     , ':' <- at 13
     , ':' <- at 16
-    , Just year <- decimal 0 4
+    , Just year <- decimal (B.take 4 bytes)
     , year > 0
     , Just month <- twoDigits (at 5) (at 6)
     , Just day <- twoDigits (at 8) (at 9)
@@ -37,11 +41,22 @@ parseTimestamp bytes
     , minute < 60
     , Just second <- twoDigits (at 17) (at 18)
     , second < 60
-    , Just fraction <- if size == 19 then Just 0 else decimal 20 (size - 20) =
+    , Just fraction <- if size == 19 then Just 0 else decimal (B.drop 20 bytes) =
         let
             seconds = hour * 3600 + minute * 60 + second
-            micros = fraction * 10 ^ (26 - size)
-            picos = toInteger seconds * 1000000000000 + toInteger micros * 1000000
+            picos
+                | size == 19 = whole
+                | otherwise = whole + toInteger fraction * scale
+            whole = toInteger seconds * 1000000000000
+            -- Convert the one to six fractional digits directly to
+            -- picoseconds. Avoid computing a power for every value.
+            scale = case size of
+                26 -> 1000000
+                25 -> 10000000
+                24 -> 100000000
+                23 -> 1000000000
+                22 -> 10000000000
+                _ -> 100000000000
          in
             Just (UTCTime date (picosecondsToDiffTime picos))
     | otherwise = Nothing
@@ -49,17 +64,20 @@ parseTimestamp bytes
     size = B.length bytes
     at = B.index bytes
 
-    -- Subtract the contribution of both ASCII zeroes in one step.
-    zeroPair = 11 * ord '0'
-    twoDigits a b
-        | isDigit a, isDigit b = Just (10 * ord a + ord b - zeroPair)
-        | otherwise = Nothing
+-- A successful readInt guarantees a nonempty slice. Reject signs.
+decimal :: ByteString -> Maybe Int
+decimal part
+    | Just (n, rest) <- B.readInt part
+    , B.null rest
+    , isDigit (B.head part) =
+        Just n
+    | otherwise = Nothing
 
-    -- readInt accepts a sign, so also require a digit at the start.
-    decimal :: Int -> Int -> Maybe Int
-    decimal start width
-        | isDigit (at start)
-        , Just (n, rest) <- B.readInt (B.take width (B.drop start bytes))
-        , B.null rest =
-            Just n
-        | otherwise = Nothing
+-- Subtract the contribution of both ASCII zeroes in one step.
+zeroPair :: Int
+zeroPair = 11 * ord '0'
+
+twoDigits :: Char -> Char -> Maybe Int
+twoDigits a b
+    | isDigit a, isDigit b = Just (10 * ord a + ord b - zeroPair)
+    | otherwise = Nothing
