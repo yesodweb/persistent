@@ -104,6 +104,11 @@ DiscardedDate
     Id Day default='infinity'
     source Int
     deriving Eq Show
+DiscardedGeneratedDate
+    computed Day generated="'infinity'::date"
+    source Int
+    Primary computed
+    deriving Eq Show
 GeneratedPrimary
     computed Int generated="source + 1"
     source Int
@@ -256,6 +261,19 @@ main = do
                 []
             insert_ (DiscardedDate 42)
             count ([] :: [Filter DiscardedDate]) >>= (@== 1)
+        it "does not decode a custom RETURNING for a discarded generated key" $ runConnAssert $ do
+            rawExecute
+                "CREATE TEMP TABLE discarded_generated_date(computed date GENERATED ALWAYS AS ('infinity'::date) STORED PRIMARY KEY, source BIGINT)"
+                []
+            let
+                custom conn =
+                    conn
+                        { Sql.connInsertSql = \_ _ ->
+                            Sql.ISRSingle
+                                "INSERT INTO discarded_generated_date(source) VALUES (?) RETURNING computed AS discarded_key"
+                        }
+            local custom $ insert_ (DiscardedGeneratedDate (fromGregorian 2024 1 1) 41)
+            count ([] :: [Filter DiscardedGeneratedDate]) >>= (@== 1)
         it "steps custom returning statements on both write paths" $ runConnAssert $ do
             _ <- runMigrationSilent generatedPrimaryMigration
             let
@@ -271,10 +289,9 @@ main = do
                     setConnHooks
                         onPull
                         backend
-                            { Sql.connInsertSql = \def vs ->
-                                case Sql.connInsertSql backend def vs of
-                                    Sql.ISRSingle sql -> Sql.ISRSingle (sql <> " AS computed_key")
-                                    other -> other
+                            { Sql.connInsertSql = \_ _ ->
+                                Sql.ISRSingle
+                                    "INSERT INTO generated_primary(source) VALUES (?) RETURNING computed AS computed_key"
                             }
             local delayed $ do
                 insert_ (GeneratedPrimary 0 72)
@@ -333,17 +350,16 @@ main = do
         it "builds RETURNING before an adapter terminates the insert" $ runConnAssert $ do
             _ <- runMigrationSilent generatedPrimaryMigration
             let
+                decorate sql =
+                    "/* trace /* nested */ ? */ "
+                        <> T.replace "INSERT INTO" "insert /* inline ? */ InTo" sql
+                        <> "; -- returning"
                 terminated conn =
                     conn
                         { Sql.connInsertSql = \def inputs ->
                             case Sql.connInsertSql conn def inputs of
-                                Sql.ISRSingle sql ->
-                                    Sql.ISRSingle
-                                        ( "/* trace /* nested */ ? */ "
-                                            <> T.replace "INSERT INTO" "insert /* inline ? */ InTo" sql
-                                            <> "; -- returning"
-                                        )
-                                Sql.ISRManyKeys sql fs -> Sql.ISRManyKeys (sql <> "; -- plain") fs
+                                Sql.ISRSingle sql -> Sql.ISRSingle (decorate sql)
+                                Sql.ISRManyKeys sql fs -> Sql.ISRManyKeys (decorate sql) fs
                                 other -> other
                         }
             local terminated $ do
@@ -359,6 +375,28 @@ main = do
                         pure stmt
                 local (setConnHooks checkPlain) $ insert_ (GeneratedPrimary 0 53)
                 get (GeneratedPrimaryKey 54) >>= (@== Just (GeneratedPrimary 54 53))
+        it "lets a routing adapter qualify the plain insert before execution" $ runConnAssert $ do
+            rawExecute
+                "CREATE TEMP TABLE generated_primary(computed BIGINT GENERATED ALWAYS AS (source + 1) STORED PRIMARY KEY, source BIGINT)"
+                []
+            let
+                qualify = T.replace "\"generated_primary\"" "\"pg_temp\".\"generated_primary\""
+                routed conn =
+                    conn
+                        { Sql.connInsertSql = \def inputs ->
+                            case Sql.connInsertSql conn def inputs of
+                                Sql.ISRSingle sql -> Sql.ISRSingle (qualify sql)
+                                Sql.ISRManyKeys sql fs -> Sql.ISRManyKeys (qualify sql) fs
+                                other -> other
+                        }
+                insertOnly = Sql.SqlBackendHooks $ \_ sql stmt -> do
+                    assertBool (T.unpack sql) $ "\"pg_temp\"." `T.isInfixOf` sql
+                    assertBool (T.unpack sql) $ not $ "RETURNING" `T.isInfixOf` sql
+                    pure stmt
+            local (setConnHooks insertOnly . routed) $ do
+                insert_ (GeneratedPrimary 0 80)
+                withReaderT SqlWriteBackend $ insert_ (GeneratedPrimary 0 81)
+            count ([] :: [Filter GeneratedPrimary]) >>= (@== 2)
         it "returns the generated natural key even when the input matches another key" $ runConnAssert $ do
             _ <- runMigrationSilent generatedPrimaryMigration
             insert_ (GeneratedPrimary 0 40)

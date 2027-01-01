@@ -4,10 +4,9 @@
 
 * [#1662](https://github.com/yesodweb/persistent/pull/1662)
   * Return generated natural keys from `insert` and `insertEntity`.
-    The PostgreSQL adapter uses a plain `INSERT` for `insert_` so
-    it still works with insert-only access, even with tracing comments
-    or a replacement connection vault. Custom adapters receive the
-    original entity definition and retain control of their SQL.
+    For `insert_`, generate a plain `INSERT` so insert-only access still
+    works when an adapter adds routing or tracing. Leave custom SQL
+    intact and skip decoding discarded generated keys on `SqlBackend`.
   * Keep key values in their record positions when a generated column
     appears before a natural key.
 

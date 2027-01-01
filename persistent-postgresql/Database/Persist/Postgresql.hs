@@ -106,7 +106,6 @@ import Data.Data (Data)
 import Data.Either (partitionEithers)
 import Data.IORef
 import Data.Int (Int64)
-import Data.List (intersperse)
 import Data.List.NonEmpty (NonEmpty)
 import qualified Data.Map as Map
 import qualified Data.Monoid as Monoid
@@ -127,7 +126,9 @@ import Database.Persist.Sql
 import Database.Persist.Sql.Raw.Internal (escapePostgresqlPlaceholders)
 import qualified Database.Persist.Sql.Util as Util
 import Database.Persist.SqlBackend
-import qualified Database.Persist.SqlBackend.Internal as Sql
+import Database.Persist.SqlBackend.Internal.InsertSqlResult
+    ( generatedKeyRequested
+    )
 import System.IO.Unsafe (unsafePerformIO)
 
 -- | A @libpq@ connection string.  A simple example of connection
@@ -508,7 +509,7 @@ createBackend logFunc serverVersion smap conn =
         maybe id setConnUpsertSql (upsertFunction upsertSql' serverVersion) $
             setConnInsertManySql insertManySql' $
                 maybe id setConnRepsertManySql (upsertFunction repsertManySql serverVersion) $
-                    installConnection $
+                    modifyConnVault (Vault.insert underlyingConnectionKey conn) $
                         mkSqlBackend
                             MkSqlBackendArgs
                                 { connPrepare = prepare' conn
@@ -537,10 +538,6 @@ createBackend logFunc serverVersion smap conn =
                                 , connLimitOffset = decorateSQLWithLimitOffset "LIMIT ALL"
                                 , connLogFunc = logFunc
                                 }
-  where
-    installConnection backend =
-        modifyConnVault (Vault.insert underlyingConnectionKey conn) $
-            backend{Sql.connInsertSqlWithoutKey = plainInsert}
 
 prepare' :: PG.Connection -> Text -> IO Statement
 prepare' conn sql = do
@@ -555,85 +552,21 @@ prepare' conn sql = do
             }
 
 insertSql' :: EntityDef -> [PersistValue] -> InsertSqlResult
-insertSql' ent vals = fst (insertStatements ent vals)
-
--- The statement may include tracing comments. Only remove the generated
--- RETURNING clause if the complete statement matches the expected tokens.
--- Preserve the actual insert, including its whitespace and comments.
-plainInsert :: EntityDef -> Text -> Maybe Text
-plainInsert ent sql = case insertStatements ent [] of
-    (ISRSingle returning, Just plain)
-        | sql == returning -> Just plain
-        | Right traced <- AT.parseOnly decorated sql -> Just traced
-    _ -> Nothing
-  where
-    -- Treat each quoted name as one token, even if it contains comment
-    -- delimiters, punctuation or the word RETURNING.
-    -- Only SQL keywords start with an unquoted letter in this template.
-    matchToken t
-        | Just (c, _) <- T.uncons t
-        , c >= 'A' && c <= 'Z' =
-            AT.asciiCI t
-        | otherwise = AT.string t
-    tokens = mapM_ (\t -> trivia *> matchToken t)
-    columns = tokens . intersperse ","
-    (names, placeholders) = unzip (Util.mkInsertPlaceholders ent escapeF)
-    decorated = do
-        (prefix, ()) <- AT.match $ do
-            tokens ["INSERT", "INTO", escapeE $ getEntityDBName ent]
-            if null names
-                then tokens ["DEFAULT", "VALUES"]
-                else do
-                    tokens ["("]
-                    columns names
-                    tokens [")", "VALUES", "("]
-                    columns placeholders
-                    tokens [")"]
-        -- A trace may also sit just before or inside RETURNING.
-        let
-            returning = "RETURNING" : intersperse "," (NEL.toList $ Util.dbIdColumnsEsc escapeF ent)
-        traces <- forM returning $ \token -> do
-            (gap, ()) <- AT.match trivia
-            _ <- matchToken token
-            pure $ if T.null (T.strip gap) then "" else gap
-        (suffix, ()) <- AT.match $ do
-            trivia
-            AT.option () (AT.char ';' *> trivia)
-        AT.endOfInput
-        pure (prefix <> T.concat traces <> suffix)
-
-    trivia = do
-        AT.skipSpace
-        AT.peekChar >>= \case
-            Just '-' -> AT.string "--" *> AT.skipWhile (\c -> c /= '\n' && c /= '\r') *> trivia
-            Just '/' -> AT.string "/*" *> blockComment *> trivia
-            _ -> pure ()
-
-    -- PostgreSQL block comments nest.
-    blockComment = do
-        AT.skipWhile (\c -> c /= '*' && c /= '/')
-        c <- AT.anyChar
-        next <- AT.peekChar
-        case (c, next) of
-            ('*', Just '/') -> void AT.anyChar
-            ('/', Just '*') -> AT.anyChar *> blockComment *> blockComment
-            _ -> blockComment
-
--- PostgreSQL requires SELECT on columns named in RETURNING. Keep the
--- plain insert for insert_ on tables with a generated natural key.
-insertStatements :: EntityDef -> [PersistValue] -> (InsertSqlResult, Maybe Text)
-insertStatements ent vals =
+insertSql' ent vals =
     case getEntityId ent of
         EntityIdNaturalKey pk
-            | any (not . isFieldNotGenerated) (compositeFields pk) ->
-                let
-                    columns = Util.commaSeparated $ NEL.toList $ Util.dbIdColumnsEsc escapeF ent
-                 in
-                    (ISRSingle (sql <> " RETURNING " <> columns), Just sql)
+            | any (not . isFieldNotGenerated) (compositeFields pk)
+            , generatedKeyRequested ent ->
+                -- insert_ must not require SELECT on a generated key.
+                ISRSingle
+                    ( sql
+                        <> " RETURNING "
+                        <> Util.commaSeparated (NEL.toList $ Util.dbIdColumnsEsc escapeF ent)
+                    )
             | otherwise ->
-                (ISRManyKeys sql (recordValues (getEntityFields ent) vals), Nothing)
+                ISRManyKeys sql (recordValues (getEntityFields ent) vals)
         EntityIdField field ->
-            (ISRSingle (sql <> " RETURNING " <> escapeF (fieldDB field)), Nothing)
+            ISRSingle (sql <> " RETURNING " <> escapeF (fieldDB field))
   where
     -- ISRManyKeys is in record order. Only the actual binds omit generated columns.
     recordValues (field : fields) xs

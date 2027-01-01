@@ -9,9 +9,9 @@
       Preserve custom insert statements, generated-column metadata and
       adapter-supplied keys. Fixes
       [#780](https://github.com/yesodweb/persistent/issues/780).
-    * The internal `SqlBackend` record has a new `connInsertSqlWithoutKey`
-      field. `mkSqlBackend` supplies the default. `MkSqlBackendArgs` and
-      `InsertSqlResult` constructors are unchanged.
+    * For generated natural keys, `insert` requests the key from the
+      single-row SQL builder before adapters apply routing or tracing.
+      The `SqlBackend` and `InsertSqlResult` constructors are unchanged.
 
 # 2.18.1.1
 * [#1375](https://github.com/yesodweb/persistent/pull/1375)

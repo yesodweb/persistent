@@ -18,8 +18,8 @@ module Database.Persist.Sql.Orphan.PersistStore
 
 import Control.Exception (throwIO)
 import Control.Monad.IO.Class
-import Control.Monad.Trans.Reader (ReaderT, ask)
-import Data.Acquire (with)
+import Control.Monad.Trans.Reader (ReaderT, ask, local)
+import Data.Acquire (Acquire, with)
 import qualified Data.Aeson as A
 import Data.ByteString.Char8 (readInteger)
 import Data.Conduit (ConduitM, runConduit, (.|))
@@ -51,6 +51,9 @@ import Database.Persist.Sql.Util
     , mkUpdateText
     , parseEntityValues
     , updatePersistValue
+    )
+import Database.Persist.SqlBackend.Internal.InsertSqlResult
+    ( requestGeneratedKey
     )
 
 withRawQuery
@@ -193,6 +196,39 @@ hasGeneratedNaturalKey def =
         Just pk -> any (not . isFieldNotGenerated) (compositeFields pk)
         Nothing -> False
 
+-- PostgreSQL executes its statement during acquisition. A statement hook
+-- can defer the acquisition until its source is pulled. Keep the original
+-- acquisition and cleanup but omit the native result decoder before the
+-- hook wraps the source. The cache and the connection are unchanged.
+discardQueryRows :: SqlBackend -> SqlBackend
+discardQueryRows conn =
+    conn{connHooks = SqlBackendHooks wrap}
+  where
+    wrap _ sql stmt =
+        hookGetStatement (connHooks conn) conn sql $
+            stmt
+                { stmtQuery = \vs ->
+                    pure () <$ (stmtQuery stmt vs :: Acquire (ConduitM () [PersistValue] IO ()))
+                }
+
+insertWithoutKey
+    :: (MonadIO m, PersistEntity record)
+    => (SqlBackend -> SqlBackend)
+    -> record
+    -> ReaderT SqlBackend m ()
+insertWithoutKey modifyQuery val = do
+    conn <- ask
+    let
+        def = entityDef (Just val)
+        vals = mkInsertValues val
+    case connInsertSql conn def vals of
+        ISRSingle sql
+            | hasGeneratedNaturalKey def ->
+                local modifyQuery $ withRawQuery sql vals (() <$ CL.head)
+            | otherwise -> withRawQuery sql vals (pure ())
+        ISRInsertGet sql _ -> rawExecute sql vals
+        ISRManyKeys sql _ -> rawExecute sql vals
+
 instance PersistStoreWrite SqlBackend where
     update _ [] = return ()
     update k upds = do
@@ -212,28 +248,12 @@ instance PersistStoreWrite SqlBackend where
         rawExecute sql $
             map updatePersistValue upds `mappend` keyToValues k
 
-    insert_ val = do
-        conn <- ask
-        let
-            def = entityDef (Just val)
-            vals = mkInsertValues val
-        case connInsertSql conn def vals of
-            ISRSingle sql
-                | hasGeneratedNaturalKey def ->
-                    case connInsertSqlWithoutKey conn def sql of
-                        Just plain -> rawExecute plain vals
-                        -- A custom statement may execute on the first pull.
-                        Nothing -> withRawQuery sql vals (() <$ CL.head)
-                -- Keep the existing acquisition-only behavior for ordinary
-                -- IDs. A discarded field may have no Haskell representation.
-                | otherwise -> withRawQuery sql vals (pure ())
-            ISRInsertGet sql _ -> rawExecute sql vals
-            ISRManyKeys sql _ -> rawExecute sql vals
+    insert_ = insertWithoutKey discardQueryRows
 
     insert val = do
         conn <- ask
         key <-
-            case connInsertSql conn t vals of
+            case connInsertSql conn insertDef vals of
                 ISRSingle sql -> withRawQuery sql vals $ do
                     x <- CL.head
                     case x of
@@ -298,6 +318,9 @@ instance PersistStoreWrite SqlBackend where
         tshow = T.pack . show
         throw = liftIO . throwIO . userError . T.unpack
         t = entityDef $ Just val
+        insertDef
+            | hasGeneratedNaturalKey t = requestGeneratedKey t
+            | otherwise = t
         vals = mkInsertValues val
 
     insertMany [] = return []
@@ -416,7 +439,7 @@ instance PersistStoreWrite SqlWriteBackend where
     insert_ v =
         withBaseBackend $
             if hasGeneratedNaturalKey (entityDef $ Just v)
-                then insert_ v
+                then insertWithoutKey id v
                 else insert v >> pure ()
     insertMany vs = withBaseBackend $ insertMany vs
     insertMany_ vs = withBaseBackend $ insertMany_ vs
