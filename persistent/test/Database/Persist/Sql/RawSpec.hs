@@ -32,6 +32,13 @@ spec = describe "Sql.Raw" $ do
         it "keeps comments from changing the position of parameters" $
             escapePostgresqlPlaceholders "SELECT /* don't ? /* ? */ */ ?, -- '?'\n ?"
                 `shouldBe` "SELECT /* don't ?? /* ?? */ */ ?, -- '??'\n ?"
+        it "recognizes a comment opening across the scan boundary" $ do
+            let
+                prefix = T.replicate 8191 " " <> "/"
+            escapePostgresqlPlaceholders (prefix <> "* ? */ SELECT ?")
+                `shouldBe` (prefix <> "* ?? */ SELECT ?")
+            substituteEntityPlaceholders ["items.id"] (prefix <> "* ?? */ SELECT ??")
+                `shouldBe` (prefix <> "* ?? */ SELECT items.id")
         it "tracks escaped delimiters and nested comments after a quoted mark" $ do
             let
                 query mark =

@@ -39,7 +39,6 @@ substituteEntityPlaceholders columns sql = T.concat $ go columns parts
 -- Escape those question marks before the driver formats the parameters.
 escapePostgresqlPlaceholders :: Text -> Text
 escapePostgresqlPlaceholders sql
-    | not (T.any (== '?') sql) = sql
     | Just parts <- specialFragments sql = T.concat $ map escape parts
     | otherwise = sql
   where
@@ -56,16 +55,21 @@ contents :: Fragment -> Text
 contents (Plain s) = s
 contents (Quoted s) = s
 
--- Most queries have no question marks inside quotes or comments. The
--- strict fold uses only a fixed set of states, even for wide SELECTs.
--- If a marker follows ambiguous syntax, go straight to the parser.
--- Rescanning for quote boundaries would traverse large dollar quotes twice.
+-- A strict fold keeps ordinary binds allocation-free per character even
+-- with text-1.x. Bound each fold so an early quoted marker can hand off
+-- to the parser without scanning the rest of a large literal first.
+-- The state carries across slices, including partial comment delimiters.
 specialFragments :: Text -> Maybe [Fragment]
-specialFragments sql = case T.foldl' check Outside sql of
-    NeedsSplit -> Just (questionMarkFragments sql)
-    NeedsParser -> Just (fragments sql)
-    _ -> Nothing
+specialFragments sql = go Outside sql
   where
+    go state input = case T.splitAt 8192 input of
+        (prefix, rest) -> case T.foldl' check state prefix of
+            NeedsSplit -> Just (questionMarkFragments sql)
+            NeedsParser -> Just (fragments sql)
+            next
+                | T.null rest -> Nothing
+                | otherwise -> go next rest
+
     check Unknown '?' = NeedsParser
     check NeedsParser '?' = NeedsParser
     check state '?' | not (plain state) = NeedsSplit
@@ -83,7 +87,7 @@ questionMarkFragments sql = go Outside [] sql
         | Unknown <- here = fragments sql
         | otherwise = go end (token : Plain before : acc) after
       where
-        (before, rest) = T.break (== '?') input
+        (before, rest) = T.breakOn "?" input
         here = T.foldl' advance state before
         -- All marks up to the next delimiter are still quoted.
         -- Keep unquoted punctuation together for IN lists and VALUES.
