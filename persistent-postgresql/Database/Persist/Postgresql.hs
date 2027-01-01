@@ -551,8 +551,14 @@ prepare' conn sql = do
 insertSql' :: EntityDef -> [PersistValue] -> InsertSqlResult
 insertSql' ent vals =
     case getEntityId ent of
-        EntityIdNaturalKey _pdef ->
-            ISRManyKeys sql (recordValues (getEntityFields ent) vals)
+        EntityIdNaturalKey pk
+            | any (not . isFieldNotGenerated) (compositeFields pk) ->
+                ISRSingle
+                    ( sql
+                        <> " RETURNING "
+                        <> Util.commaSeparated (NEL.toList $ Util.dbIdColumnsEsc escapeF ent)
+                    )
+            | otherwise -> ISRManyKeys sql (recordValues (getEntityFields ent) vals)
         EntityIdField field ->
             ISRSingle (sql <> " RETURNING " <> escapeF (fieldDB field))
   where
@@ -567,7 +573,7 @@ insertSql' ent vals =
         T.concat
             [ "INSERT INTO "
             , escapeE $ getEntityDBName ent
-            , if null (getEntityFields ent)
+            , if null fieldNames
                 then " DEFAULT VALUES"
                 else
                     T.concat

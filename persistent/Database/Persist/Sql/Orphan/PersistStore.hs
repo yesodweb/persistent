@@ -187,6 +187,23 @@ instance BackendCompatible SqlBackend SqlReadBackend where
 instance BackendCompatible SqlBackend SqlWriteBackend where
     projectBackend = unSqlWriteBackend
 
+-- PostgreSQL requests a generated key when the key projection includes a
+-- generated field. For insert_ only the projection changes. The record
+-- fields still describe the actual columns so generated fields stay out
+-- of the INSERT, and the adapter keeps control of the whole statement.
+insertWithoutKey :: SqlBackend -> EntityDef -> [PersistValue] -> InsertSqlResult
+insertWithoutKey conn def = connInsertSql conn writeDef
+  where
+    writeDef = case getEntityId def of
+        EntityIdNaturalKey pk
+            | connRDBMS conn == "postgresql"
+            , any (not . isFieldNotGenerated) (compositeFields pk) ->
+                let
+                    fields = fmap (\f -> f{fieldGenerated = Nothing}) (compositeFields pk)
+                 in
+                    setEntityIdDef (EntityIdNaturalKey pk{compositeFields = fields}) def
+        _ -> def
+
 instance PersistStoreWrite SqlBackend where
     update _ [] = return ()
     update k upds = do
@@ -210,7 +227,7 @@ instance PersistStoreWrite SqlBackend where
         conn <- ask
         let
             vals = mkInsertValues val
-        case connInsertSql conn (entityDef (Just val)) vals of
+        case insertWithoutKey conn (entityDef (Just val)) vals of
             ISRSingle sql -> do
                 withRawQuery sql vals $ do
                     pure ()
@@ -221,21 +238,8 @@ instance PersistStoreWrite SqlBackend where
 
     insert val = do
         conn <- ask
-        let
-            -- A PostgreSQL generated key is absent from mkInsertValues.
-            -- Keep the adapter's single-row SQL (which may route the write)
-            -- and request the key only if the adapter did not supply it.
-            esql = case connInsertSql conn t vals of
-                ISRManyKeys sql fs
-                    | any (not . isFieldNotGenerated) (getEntityKeyFields t)
-                    , connRDBMS conn == "postgresql"
-                    , length fs < length (getEntityFields t)
-                        || maybe True (elem PersistNull) (naturalKeyValues t fs) ->
-                        ISRSingle
-                            (sql <> " RETURNING " <> commaSeparated (Foldable.toList (dbIdColumns conn t)))
-                other -> other
         key <-
-            case esql of
+            case connInsertSql conn t vals of
                 ISRSingle sql -> withRawQuery sql vals $ do
                     x <- CL.head
                     case x of
@@ -420,7 +424,7 @@ instance PersistStoreWrite SqlWriteBackend where
             vals = mkInsertValues v
         -- A plain INSERT needs no key lookup. Keep pulling the result of
         -- INSERT ... RETURNING for adapters that execute on the first pull.
-        case connInsertSql conn (entityDef (Just v)) vals of
+        case insertWithoutKey conn (entityDef (Just v)) vals of
             ISRManyKeys sql _ -> rawExecute sql vals
             _ -> insert v >> pure ()
     insertMany vs = withBaseBackend $ insertMany vs

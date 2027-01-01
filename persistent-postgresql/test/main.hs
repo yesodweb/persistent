@@ -250,20 +250,37 @@ main = do
             local (setConnHooks insertOnly) $ do
                 insert_ (GeneratedPrimary 0 1)
                 withReaderT SqlWriteBackend $ insert_ (GeneratedPrimary 0 2)
-        it "keeps the single-row statement when an adapter supplies a generated key" $ runConnAssert $ do
+        it "accepts a generated key prefix without modifying the single-row statement" $ runConnAssert $ do
             _ <- runMigrationSilent generatedPrimaryMigration
             let
                 routed conn =
                     conn
-                        { Sql.connInsertSql = \_ inputs ->
+                        { Sql.connInsertSql = \_ _ ->
                             Sql.ISRManyKeys
-                                (T.pack "INSERT INTO generated_primary(source) VALUES (?)")
-                                (PersistInt64 51 : inputs)
+                                (T.pack "INSERT INTO generated_primary(source) VALUES (?); -- supplied key")
+                                [PersistInt64 51]
                         , Sql.connInsertManySql = Just $ \_ _ -> error "unexpected bulk insert"
                         }
             key <- local routed $ insert (GeneratedPrimary 0 50)
             key @== GeneratedPrimaryKey 51
             get key >>= (@== Just (GeneratedPrimary 51 50))
+        it "builds RETURNING before an adapter terminates the insert" $ runConnAssert $ do
+            _ <- runMigrationSilent generatedPrimaryMigration
+            let
+                terminated conn =
+                    conn
+                        { Sql.connInsertSql = \def inputs ->
+                            case Sql.connInsertSql conn def inputs of
+                                Sql.ISRSingle sql -> Sql.ISRSingle (sql <> T.pack "; -- returning")
+                                Sql.ISRManyKeys sql fs -> Sql.ISRManyKeys (sql <> T.pack "; -- plain") fs
+                                other -> other
+                        }
+            local terminated $ do
+                key <- insert (GeneratedPrimary 0 52)
+                key @== GeneratedPrimaryKey 53
+                get key >>= (@== Just (GeneratedPrimary 53 52))
+                insert_ (GeneratedPrimary 0 53)
+                get (GeneratedPrimaryKey 54) >>= (@== Just (GeneratedPrimary 54 53))
         it "returns the generated natural key even when the input matches another key" $ runConnAssert $ do
             _ <- runMigrationSilent generatedPrimaryMigration
             insert_ (GeneratedPrimary 0 40)
