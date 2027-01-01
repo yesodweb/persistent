@@ -67,8 +67,7 @@ plainQuestionMarks sql = case T.foldl' check Outside sql of
     check state '?' | not (plain state) = NeedsSplit
     check state c = advance state c
 
--- If a question mark needs escaping, keep plain punctuation together
--- and isolate the quoted runs of question marks.
+-- Keep each run of punctuation or quoted text in a single fragment.
 questionMarkFragments :: Text -> [Fragment]
 questionMarkFragments sql = go Outside [] sql
   where
@@ -78,14 +77,25 @@ questionMarkFragments sql = go Outside [] sql
         -- the opening delimiter too.
         | Unknown <- here, Outside <- state = reverse acc ++ fragments input
         | Unknown <- here = fragments sql
-        | otherwise = go (advance here '?') (token : Plain before : acc) after
+        | otherwise = go end (token : Plain before : acc) after
       where
         (before, rest) = T.break (== '?') input
         here = T.foldl' advance state before
-        -- A plain marker is part of a run of punctuation. Keep the
-        -- whole run together, including IN lists and VALUES rows.
-        (marks, after) = T.span (if plain here then isPunctuation else (== '?')) rest
-        token = if plain here then Plain marks else Quoted marks
+        -- All marks up to the next delimiter are still quoted.
+        -- Keep unquoted punctuation together for IN lists and VALUES.
+        (chunk, after) = case advance here '?' of
+            SingleQuote -> T.breakOn "'" rest
+            DoubleQuote -> T.breakOn "\"" rest
+            Backtick -> T.breakOn "`" rest
+            LineComment -> T.break A.isEndOfLine rest
+            BlockComment -> T.breakOn "*/" rest
+            _ -> T.span isPunctuation rest
+        -- Notice backslashes and nested comments before deciding how
+        -- to handle a later marker. Plain punctuation ends outside.
+        end
+            | plain here = Outside
+            | otherwise = T.foldl' advance here chunk
+        token = if plain here then Plain chunk else Quoted chunk
 
 -- A dash or slash followed by a question mark cannot start a comment.
 plain :: ScanState -> Bool

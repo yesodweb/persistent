@@ -5,8 +5,8 @@
     * Fix the allocation regression in [#1658](https://github.com/yesodweb/persistent/issues/1658).
       PostgreSQL placeholder escaping and `rawSql` entity expansion no longer
       allocate a fragment per column in ordinary parameterized queries.
-      Long `IN` lists and multi-row `VALUES` stay together when a quoted
-      question mark or a trace comment requires escaping.
+      Group long `IN` lists, multi-row `VALUES` and repeated question marks
+      in literals and comments when escaping SQL.
 
 # 2.18.1.1
 * [#1375](https://github.com/yesodweb/persistent/pull/1375)

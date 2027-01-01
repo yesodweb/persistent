@@ -32,6 +32,19 @@ spec = describe "Sql.Raw" $ do
         it "keeps comments from changing the position of parameters" $
             escapePostgresqlPlaceholders "SELECT /* don't ? /* ? */ */ ?, -- '?'\n ?"
                 `shouldBe` "SELECT /* don't ?? /* ?? */ */ ?, -- '??'\n ?"
+        it "tracks escaped delimiters and nested comments after a quoted mark" $ do
+            let
+                query mark =
+                    "SELECT E'first"
+                        <> mark
+                        <> "\\'second"
+                        <> mark
+                        <> "', ? /* "
+                        <> mark
+                        <> " /* inner */ "
+                        <> mark
+                        <> " */ , ?"
+            escapePostgresqlPlaceholders (query "?") `shouldBe` query "??"
         it "leaves unterminated nested comments for the server to diagnose" $ do
             let
                 prefix = "SELECT ? " <> T.replicate 32 "/* "
@@ -57,6 +70,15 @@ spec = describe "Sql.Raw" $ do
                 escapePostgresqlPlaceholders
                 (sql <> " AND name = '?'")
                 (sql <> " AND name = '??'")
+        it "escapes repeated marks together inside a literal and a comment" $ do
+            let
+                query mark =
+                    "SELECT '"
+                        <> T.replicate 1000 ("Why" <> mark <> " ")
+                        <> "', ? /* "
+                        <> T.replicate 1000 ("/items" <> mark <> "page=1 ")
+                        <> " */"
+            checkAllocation 192 escapePostgresqlPlaceholders (query "?") (query "??")
         it "keeps long IN lists together when a trace comment needs escaping" $
             checkTracedBinds "SELECT 1 WHERE id IN (" "?" ")"
         it "keeps VALUES rows together when a trace comment needs escaping" $
