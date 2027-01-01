@@ -69,6 +69,10 @@ import System.IO (hClose)
 import System.IO.Temp (withSystemTempFile)
 import Test.QuickCheck.Arbitrary (Arbitrary, arbitrary)
 
+import Database.Persist.Sql.Types.Internal
+    ( InsertSqlResult (..)
+    , SqlBackend (connInsertSql)
+    )
 import Database.Persist.Sqlite
 import qualified Database.Sqlite as Sqlite
 import PersistentTestModels
@@ -110,6 +114,11 @@ SimpleReference
     simpleCompositeId SimpleId
     text Text
     deriving Show Eq
+
+GeneratedFirst
+    computed Int generated="identifier + 50"
+    identifier Int
+    Primary identifier
 |]
 
 share
@@ -257,6 +266,32 @@ main = do
         MigrationTest.specsWith db
         LongIdentifierTest.specsWith db
         GeneratedColumnTestSQL.specsWith db
+
+        it "executes insert_ even when a backend steps the statement on demand" $ asIO $ runSqlite ":memory:" $ do
+            void $ runMigrationSilent idSetup
+            let
+                returning backend =
+                    backend
+                        { connInsertSql = \_ _ -> ISRSingle "INSERT INTO simple(text) VALUES (?) RETURNING id"
+                        }
+            local returning $ withReaderT SqlWriteBackend $ insert_ (Simple "inserted")
+            rows <- count ([] :: [Filter Simple])
+            rows @== 1
+
+        it "reads keys from both full rows and insert inputs without generated columns" $ asIO $ runSqlite ":memory:" $ do
+            void $ runMigrationSilent idSetup
+            let
+                fullRow backend =
+                    backend
+                        { connInsertSql = \_ xs ->
+                            ISRManyKeys
+                                "INSERT INTO generated_first(identifier) VALUES (?)"
+                                (PersistInt64 71 : xs)
+                        }
+            key <- local fullRow $ insert (GeneratedFirst 71 21)
+            key @== GeneratedFirstKey 21
+            key2 <- insert (GeneratedFirst 72 22)
+            key2 @== GeneratedFirstKey 22
 
         it "issue #328" $ asIO $ runSqliteInfo (mkSqliteConnectionInfo ":memory:") $ do
             void $ runMigrationSilent migrateAll

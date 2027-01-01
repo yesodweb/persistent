@@ -281,9 +281,13 @@ instance PersistStoreWrite SqlBackend where
                             Left err -> throw $ "ISRInsertGet: keyFromValues failed: " `mappend` err
                 ISRManyKeys sql fs -> do
                     -- Use the serialized inputs so field conversions are reflected
-                    -- in the returned key. Generated columns are absent from fs.
+                    -- in the returned key. Some adapters supply a full row, while
+                    -- mkInsertValues omits generated columns.
                     let
-                        fields = filter isFieldNotGenerated (getEntityFields t)
+                        allFields = getEntityFields t
+                        fields
+                            | length fs == length allFields = allFields
+                            | otherwise = filter isFieldNotGenerated allFields
                         inputs = zip (map fieldHaskell fields) fs
                         keyValue field = lookup (fieldHaskell field) inputs
                     case traverse keyValue (getEntityKeyFields t) of
@@ -414,7 +418,15 @@ instance PersistStoreWrite SqlBackend where
                 ]
 instance PersistStoreWrite SqlWriteBackend where
     insert v = withBaseBackend $ insert v
-    insert_ v = withBaseBackend $ insert_ v
+    insert_ v = withBaseBackend $ do
+        conn <- ask
+        let
+            vals = mkInsertValues v
+        -- A plain INSERT needs no key lookup. Keep pulling the result of
+        -- INSERT ... RETURNING for adapters that execute on the first pull.
+        case connInsertSql conn (entityDef (Just v)) vals of
+            ISRManyKeys sql _ -> rawExecute sql vals
+            _ -> insert v >> pure ()
     insertMany vs = withBaseBackend $ insertMany vs
     insertMany_ vs = withBaseBackend $ insertMany_ vs
     insertEntityMany vs = withBaseBackend $ insertEntityMany vs

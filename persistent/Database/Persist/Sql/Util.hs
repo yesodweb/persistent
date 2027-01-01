@@ -173,7 +173,10 @@ parseEntityValues t vals =
         -- can differ from the order of the columns in the record.
         Just _ | Just mkKey <- keyFromRecordM -> do
             record <- fromPersistValues vals
-            pure (Entity (mkKey record) record)
+            -- Project now so that keeping just the key can release the row.
+            let
+                key = mkKey record
+            key `seq` pure (Entity key record)
         -- Handwritten instances may not provide keyFromRecordM.
         Just pdef ->
             let
