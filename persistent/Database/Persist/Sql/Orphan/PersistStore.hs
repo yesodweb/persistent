@@ -227,7 +227,7 @@ instance PersistStoreWrite SqlBackend where
             esql = case connInsertSql conn t vals of
                 ISRManyKeys sql fs
                     | any (not . isFieldNotGenerated) (getEntityKeyFields t)
-                    , length fs < length (getEntityFields t)
+                    , usesInsertFields fs
                     , connRDBMS conn == "postgresql" ->
                         ISRSingle
                             (sql <> " RETURNING " <> commaSeparated (Foldable.toList (dbIdColumns conn t)))
@@ -282,14 +282,12 @@ instance PersistStoreWrite SqlBackend where
                             Right k -> return k
                             Left err -> throw $ "ISRInsertGet: keyFromValues failed: " `mappend` err
                 ISRManyKeys sql fs -> do
-                    -- Use the serialized inputs so field conversions are reflected
-                    -- in the returned key. Some adapters supply a full row, while
-                    -- mkInsertValues omits generated columns.
+                    -- Decode the serialized values in declared key order so
+                    -- field conversions are reflected in the returned key.
                     let
-                        allFields = getEntityFields t
                         fields
-                            | length fs == length allFields = allFields
-                            | otherwise = filter isFieldNotGenerated allFields
+                            | usesInsertFields fs = filter isFieldNotGenerated allFields
+                            | otherwise = allFields
                         inputs = zip (map fieldHaskell fields) fs
                         keyValue field = lookup (fieldHaskell field) inputs
                     case traverse keyValue (getEntityKeyFields t) of
@@ -307,6 +305,17 @@ instance PersistStoreWrite SqlBackend where
         throw = liftIO . throwIO . userError . T.unpack
         t = entityDef $ Just val
         vals = mkInsertValues val
+        allFields = getEntityFields t
+
+        -- Built-in backends echo the inputs, which omit generated columns.
+        -- Other adapters can supply a row or just its prefix. A prefix can
+        -- have the same length as the inputs, so length alone is ambiguous.
+        usesInsertFields fs = length fs < length allFields && sameInputs fs vals
+        sameInputs [] [] = True
+        sameInputs (x : xs) (y : ys)
+            -- A value containing NaN does not compare equal to itself.
+            | x == y || (x /= x && y /= y) = sameInputs xs ys
+        sameInputs _ _ = False
 
     insertMany [] = return []
     insertMany vals = do

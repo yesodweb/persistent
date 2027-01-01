@@ -70,10 +70,8 @@ import System.IO.Temp (withSystemTempFile)
 import Test.QuickCheck.Arbitrary (Arbitrary, arbitrary)
 
 import Database.Persist.Sql.Types.Internal
-    ( InsertSqlResult (..)
-    , SqlBackend (connInsertSql)
+    ( SqlBackend (connInsertSql)
     , SqlBackendHooks (..)
-    , Statement (..)
     )
 import Database.Persist.SqlBackend (setConnHooks)
 import Database.Persist.Sqlite
@@ -121,6 +119,7 @@ SimpleReference
 GeneratedFirst
     computed Int generated="identifier + 50"
     identifier Int
+    payload Double Maybe
     Primary identifier
 |]
 
@@ -291,20 +290,30 @@ main = do
             rows <- count ([] :: [Filter Simple])
             rows @== 1
 
-        it "reads keys from both full rows and insert inputs without generated columns" $ asIO $ runSqlite ":memory:" $ do
+        it "reads keys from full rows, record prefixes and insert inputs" $ asIO $ runSqlite ":memory:" $ do
             void $ runMigrationSilent idSetup
             let
-                fullRow backend =
+                supplied fields backend =
                     backend
-                        { connInsertSql = \_ xs ->
+                        { connInsertSql = \_ _ ->
                             ISRManyKeys
-                                "INSERT INTO generated_first(identifier) VALUES (?)"
-                                (PersistInt64 71 : xs)
+                                "INSERT INTO generated_first(identifier,payload) VALUES (?,?)"
+                                fields
                         }
-            key <- local fullRow $ insert (GeneratedFirst 71 21)
+            key <-
+                local (supplied [PersistInt64 71, PersistInt64 21, PersistDouble 9]) $
+                    insert (GeneratedFirst 71 21 (Just 9))
             key @== GeneratedFirstKey 21
-            key2 <- insert (GeneratedFirst 72 22)
+            key2 <- insert (GeneratedFirst 72 22 (Just 9))
             key2 @== GeneratedFirstKey 22
+            -- Both this prefix and the normal insert inputs have two fields.
+            key3 <-
+                local (supplied [PersistInt64 73, PersistInt64 23]) $
+                    insert (GeneratedFirst 73 23 (Just 9))
+            key3 @== GeneratedFirstKey 23
+            -- A NaN in an unrelated column must not change the layout.
+            key4 <- insert (GeneratedFirst 74 24 (Just (0 / 0)))
+            key4 @== GeneratedFirstKey 24
 
         it "issue #328" $ asIO $ runSqliteInfo (mkSqliteConnectionInfo ":memory:") $ do
             void $ runMigrationSilent migrateAll
